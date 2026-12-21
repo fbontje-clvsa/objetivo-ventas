@@ -4,8 +4,10 @@
 
 Busca mails que no sean de prueba, IDs de Google y los términos de la lista
 (uno por línea; se ignoran las vacías y las que empiezan con #), sin distinguir
-mayúsculas ni acentos. No mira autor ni committer de los commits, ni el
-contenido comprimido de archivos como .xlsx o .parquet.
+mayúsculas ni acentos. No mira autor ni committer de los commits.
+
+Los archivos comprimidos u opacos (.docx, .pdf, .zip, .parquet, etc.) no se
+pueden revisar por dentro: su sola presencia es un hallazgo.
 
 Sale con 0 si está limpio, 1 si encontró algo y 2 si no pudo revisar.
 """
@@ -29,15 +31,26 @@ HASH_DE_INTEGRIDAD = re.compile(r"sha(?:1|256|384|512)-[A-Za-z0-9+/=]+")
 HEXADECIMAL = re.compile(r"[0-9a-f]+|[0-9A-F]+")
 UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 
+# Archivos que por dentro no se pueden leer. Se reconocen por la extensión o,
+# si la cambiaron, por los primeros bytes. Las imágenes no entran.
+EXTENSIONES_OPACAS = frozenset("""
+    .zip .gz .tgz .bz2 .xz .zst .7z .rar .tar .jar .whl
+    .doc .docx .xls .xlsx .xlsm .xlsb .ppt .pptx .odt .ods .odp .pdf
+    .parquet .feather .arrow .avro .orc .pkl .pickle .npy .npz .db .sqlite
+""".split())
+FIRMAS_OPACAS = re.compile(
+    rb"PK(?:\x03\x04|\x05\x06)|%PDF|PAR1|\x1f\x8b|BZh[1-9]|\xfd7zXZ\x00|7z\xbc\xaf\x27\x1c"
+    rb"|Rar!\x1a\x07|\x28\xb5\x2f\xfd|\xd0\xcf\x11\xe0|SQLite format 3\x00|ARROW1")
+
 
 class NoSePudoRevisar(Exception):
     pass
 
 
-def git(raiz, *args):
+def git(raiz, *args, entrada=None):
     entorno = {**os.environ, "GIT_NO_REPLACE_OBJECTS": "1"}
     r = subprocess.run(["git", "-c", "core.quotepath=false", *args], cwd=raiz,
-                       env=entorno, capture_output=True)
+                       env=entorno, capture_output=True, input=entrada)
     if r.returncode != 0:
         raise NoSePudoRevisar(f"git {args[0]}: {texto_de(r.stderr).strip()}")
     return r.stdout
@@ -168,6 +181,60 @@ def texto_nombres(salida):
     return [n.strip("\n") for n in salida.decode("utf-8", errors="replace").split("\0")]
 
 
+def versiones(raiz):
+    """(lugar, ruta, blob) de todo lo preparado y de cada cambio del historial."""
+    opciones = ["--raw", "-z", "--no-abbrev", "--no-renames"]
+    salidas = (
+        ("preparado", git(raiz, "diff", "--cached", *opciones)),
+        ("", git(raiz, "log", "--all", "--diff-merges=separate", "--no-show-signature",
+                 "--format=%x01%H", *opciones)),
+    )
+    cambio = re.compile(rb"\x01([0-9a-f]+)|:\d{6} (\d{6}) [0-9a-f]+ ([0-9a-f]+) \w+\0([^\0]*)\0")
+    for lugar, salida in salidas:
+        for m in cambio.finditer(salida):
+            commit, modo, blob, ruta = m.groups()
+            if commit:
+                lugar = f"commit {commit[:7].decode()}"
+            elif modo not in (b"000000", b"160000"):  # borrado o submódulo
+                yield lugar, ruta.decode("utf-8", errors="replace"), blob
+
+
+def blobs_opacos(raiz, blobs):
+    """Los blobs que empiezan como un archivo comprimido u opaco."""
+    if not blobs:
+        return set()
+    salida = git(raiz, "cat-file", "--batch", entrada=b"\n".join(blobs) + b"\n")
+    opacos, inicio = set(), 0
+    while inicio < len(salida):
+        fin = salida.index(b"\n", inicio)
+        blob, _, largo = salida[inicio:fin].split()
+        if FIRMAS_OPACAS.match(salida, fin + 1):
+            opacos.add(blob)
+        inicio = fin + int(largo) + 2
+    return opacos
+
+
+def no_revisables(raiz):
+    """(lugar, ruta) de cada archivo que no se puede revisar por dentro."""
+    def por_extension(ruta):
+        return Path(ruta).suffix.lower() in EXTENSIONES_OPACAS
+
+    salida = git(raiz, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+    for nombre in sorted(set(texto_nombres(salida)) - {""}):
+        ruta = raiz / nombre
+        if not ruta.is_file():
+            continue
+        with ruta.open("rb") as archivo:
+            inicio = archivo.read(16)
+        if por_extension(nombre) or FIRMAS_OPACAS.match(inicio):
+            yield "archivo", nombre
+    cambios = list(versiones(raiz))
+    opacos = blobs_opacos(raiz, sorted({blob for _, _, blob in cambios}))
+    for lugar, ruta, blob in cambios:
+        if blob in opacos or por_extension(ruta):
+            yield lugar, ruta
+
+
 def revisar(raiz, terminos):
     hallazgos = {}  # dict para no repetir y conservar el orden
     for origen in (archivos, historial, mensajes):
@@ -175,6 +242,9 @@ def revisar(raiz, terminos):
             for tipo, tapado in buscar(linea, terminos):
                 donde = f"{lugar} {tapar_ruta(ruta, terminos)}" if ruta else lugar
                 hallazgos[f"{donde}:{numero}: {tipo} {tapado}"] = None
+    for lugar, ruta in no_revisables(raiz):
+        hallazgos[f"{lugar} {tapar_ruta(ruta, terminos)}: no se puede revisar "
+                  "(comprimido u opaco)"] = None
     for nombre in nombres(raiz):
         for tipo, tapado in buscar(nombre, terminos):
             hallazgos[f"nombre de archivo {tapar_ruta(nombre, terminos)}: {tipo} {tapado}"] = None

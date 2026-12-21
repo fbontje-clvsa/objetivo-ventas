@@ -1,6 +1,9 @@
+import gzip
+import io
 import os
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -233,3 +236,85 @@ def test_nombre_viejo_de_un_archivo_renombrado(repo_tmp_limpio, tmp_path):
     r = correr(repo_tmp_limpio, "--lista", lista(tmp_path, "nandu\n"))
     assert r.returncode == 1
     assert "nombre de archivo ***" in r.stdout
+
+
+def comprimido_zip():
+    salida = io.BytesIO()
+    with zipfile.ZipFile(salida, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("hoja.xml", MAIL * 20)
+    return salida.getvalue()
+
+
+OPACOS = {
+    "informe.docx": comprimido_zip(),
+    "presentacion.pptx": comprimido_zip(),
+    "tabla.xlsx": comprimido_zip(),
+    "todo.zip": comprimido_zip(),
+    "todo.gz": gzip.compress(MAIL.encode()),
+    "informe.pdf": b"%PDF-1.7\n\x93\x8c\n",
+    "base.parquet": b"PAR1\x15\x04\x15\x10PAR1",
+}
+
+
+@pytest.mark.parametrize("nombre", OPACOS)
+def test_archivo_que_no_se_puede_revisar(repo_tmp_limpio, nombre):
+    escribir(repo_tmp_limpio, ".gitignore", "*.xlsx\n*.parquet\n")
+    escribir(repo_tmp_limpio, nombre, OPACOS[nombre])
+    git(repo_tmp_limpio, "add", "-f", nombre)
+    r = correr(repo_tmp_limpio)
+    assert r.returncode == 1, r.stdout
+    assert f"archivo {nombre}: no se puede revisar" in r.stdout
+    assert f"preparado {nombre}: no se puede revisar" in r.stdout
+
+
+@pytest.mark.parametrize("nombre", OPACOS)
+def test_opaco_subido_y_despues_borrado(repo_tmp_limpio, nombre):
+    escribir(repo_tmp_limpio, nombre, OPACOS[nombre])
+    alta = commit(repo_tmp_limpio)
+    (repo_tmp_limpio / nombre).unlink()
+    commit(repo_tmp_limpio)
+    r = correr(repo_tmp_limpio)
+    assert r.returncode == 1, r.stdout
+    assert f"commit {alta} {nombre}: no se puede revisar" in r.stdout
+
+
+@pytest.mark.parametrize("original", OPACOS)
+def test_opaco_con_extension_inocente(repo_tmp_limpio, original):
+    escribir(repo_tmp_limpio, "notas.txt", OPACOS[original])
+    r = correr(repo_tmp_limpio)
+    assert r.returncode == 1, r.stdout
+    assert "archivo notas.txt: no se puede revisar" in r.stdout
+
+    alta = commit(repo_tmp_limpio)
+    (repo_tmp_limpio / "notas.txt").unlink()
+    commit(repo_tmp_limpio)
+    r = correr(repo_tmp_limpio)
+    assert f"commit {alta} notas.txt: no se puede revisar" in r.stdout
+
+
+def test_opaco_renombrado_en_el_historial(repo_tmp_limpio):
+    escribir(repo_tmp_limpio, "a.zip", OPACOS["todo.zip"])
+    commit(repo_tmp_limpio)
+    git(repo_tmp_limpio, "mv", "a.zip", "logo.png")
+    renombre = commit(repo_tmp_limpio)
+    r = correr(repo_tmp_limpio)
+    assert r.returncode == 1
+    assert "archivo logo.png: no se puede revisar" in r.stdout
+    assert f"commit {renombre} logo.png: no se puede revisar" in r.stdout
+
+
+def test_opaco_en_nombre_con_dato_se_tapa(repo_tmp_limpio, tmp_path):
+    escribir(repo_tmp_limpio, "nandu.pdf", OPACOS["informe.pdf"])
+    commit(repo_tmp_limpio)
+    r = correr(repo_tmp_limpio, "--lista", lista(tmp_path, "nandu\n"))
+    assert "***: no se puede revisar" in r.stdout
+    assert "nandu" not in r.stdout
+
+
+def test_las_imagenes_de_la_web_pasan(repo_tmp_limpio):
+    escribir(repo_tmp_limpio, "logo.png", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + bytes(20))
+    escribir(repo_tmp_limpio, "favicon.ico", b"\0\0\x01\0\x01\0\x10\x10" + bytes(20))
+    escribir(repo_tmp_limpio, "icono.svg", '<svg xmlns="http://www.w3.org/2000/svg"/>\n')
+    commit(repo_tmp_limpio)
+    r = correr(repo_tmp_limpio)
+    assert r.returncode == 0, r.stdout

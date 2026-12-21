@@ -36,6 +36,9 @@ cd bases && python -m pytest -q
   ```
 
   La lista tiene un término por línea (nombres de clientes, personas, proyectos)
-  y vive fuera del repo. Sin `--lista` solo busca mails e IDs de Google. No
-  revisa el interior de archivos comprimidos (`.xlsx`, `.parquet`), que por eso
-  están en `.gitignore`.
+  y vive fuera del repo. Sin `--lista` solo busca mails e IDs de Google.
+
+- No van al repo archivos comprimidos u opacos (Office, PDF, ZIP, gzip,
+  Parquet y similares): el control no puede leerlos y los informa como
+  hallazgo, aunque tengan otra extensión o ya se hayan borrado. Las imágenes
+  de la web (PNG, ICO, SVG) sí pueden ir.
