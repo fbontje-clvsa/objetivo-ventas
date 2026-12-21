@@ -1,0 +1,20 @@
+# Dependencias y temporales
+node_modules/
+__pycache__/
+.pytest_cache/
+.superpowers/
+.claude/
+
+# Configuración local
+.env
+.env.*
+!.env.example
+
+# Datos: nunca se suben
+data/
+datos/
+*.parquet
+*.xlsx
+*.csv
+acceso.json
+proyectos.json

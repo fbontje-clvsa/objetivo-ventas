@@ -1,0 +1,41 @@
+# Objetivo de Ventas
+
+> **En desarrollo.** Todavía no hay una app para usar ni para publicar.
+
+Una sola app web para armar el objetivo de ventas anual: Paso 1, Paso 2 y
+Tablero. Está pensada para publicarse en Cloud Run, leer las bases de BigQuery
+y guardar todo en BigQuery.
+
+## Carpetas
+
+| Carpeta | Contenido |
+|---|---|
+| `app/` | Servidor y páginas (Node 24) |
+| `bases/` | Extracción y armado de las bases (Python 3.12) |
+| `herramientas/` | Utilidades del repo |
+
+La configuración va en variables de entorno; están explicadas en `.env.example`.
+
+## Pruebas
+
+```sh
+cd app && npm test
+cd bases && python -m pytest -q
+```
+
+## Reglas de seguridad del repo
+
+- No se suben datos, mails, IDs, nombres de clientes ni claves, tampoco en las
+  pruebas ni en los mensajes de commit. Lo que entra al historial queda ahí.
+- Los datos de prueba son inventados: `CLIENTE UNO`, `ana@example.com`.
+- No hacer push mientras el repo sea público.
+- Antes de subir, correr el control:
+
+  ```sh
+  python herramientas/revisar_sensibles.py --lista <archivo fuera del repo>
+  ```
+
+  La lista tiene un término por línea (nombres de clientes, personas, proyectos)
+  y vive fuera del repo. Sin `--lista` solo busca mails e IDs de Google. No
+  revisa el interior de archivos comprimidos (`.xlsx`, `.parquet`), que por eso
+  están en `.gitignore`.
