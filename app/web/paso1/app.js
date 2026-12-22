@@ -171,7 +171,9 @@
     const firma = e => e.dataset.foco || e.id || [e.tagName, e.getAttribute('aria-label') || (e.tagName === 'BUTTON' ? e.textContent : '')].join('|');
     const a = document.activeElement, previa = a && a.closest('#app') ? firma(a) : '';
     dibujar();
-    if (previa && !a.isConnected) enfocar(x => firma(x) === previa);
+    if (!previa || a.isConnected) return;
+    const e = enfocar(x => firma(x) === previa);
+    if (e && e.dataset.campo) e.select();
   }
   function enfocar(cual) {
     const e = [...document.querySelectorAll('#app button, #app input, #app select, #app [tabindex]')].find(cual);
@@ -323,17 +325,33 @@
 
   // ---------- cambios ----------
   function cambiar(nivel, clave, campo, valor) {
-    if (estado.soloLectura) { toast('Solo lectura: no podés cargar cambios', true); renderParcial(); return; }
-    if (estado.guardando) { toast('Esperá a que termine de guardar', true); renderParcial(); return; }
-    if (valor === NO_ENTENDIDO) { toast('No entendí el número; se mantiene el valor anterior', true); renderParcial(); return; }
+    if (estado.soloLectura) { toast('Solo lectura: no podés cargar cambios', true); trasCambio(); return; }
+    if (estado.guardando) { toast('Esperá a que termine de guardar', true); trasCambio(); return; }
+    if (valor === NO_ENTENDIDO) { toast('No entendí el número; se mantiene el valor anterior', true); trasCambio(); return; }
     try {
       const r = OV.aplicarCambio(estado.modelo, { nivel, clave, campo, valor });
-      if (r.log.anterior === r.log.nuevo) { renderParcial(); return; }
+      if (r.log.anterior === r.log.nuevo) { trasCambio(); return; }
       reincorporar(apartado(nivel, clave));        // lo está corrigiendo: vuelve a contar para guardar
       estado.modelo = r.modelo;
       estado.cambios.push(r.log);
-      renderParcial();
-    } catch (err) { toast(err.message, true); renderParcial(); }
+      trasCambio();
+    } catch (err) { toast(err.message, true); trasCambio(); }
+  }
+
+  /** Al salir de una celda con un clic, el cambio llega con el botón del mouse todavía apretado: si se redibujara ahí, lo que
+   *  se está tocando (otra celda, Guardar) desaparecería antes del clic. Se redibuja recién al soltar. */
+  let apretado = false, porDibujar = false;
+  document.addEventListener('pointerdown', () => { apretado = true; }, true);
+  // al elegir en una lista desplegable puede no llegar el aviso de que se soltó
+  document.addEventListener('change', ev => { if (ev.target.tagName === 'SELECT') apretado = false; }, true);
+  ['pointerup', 'pointercancel'].forEach(t => document.addEventListener(t, () => setTimeout(() => {
+    apretado = false;
+    if (porDibujar) { porDibujar = false; renderParcial(); }
+  }), true));
+  function trasCambio() {
+    if (!apretado) { renderParcial(); return; }
+    porDibujar = true;
+    recalcular(); actualizarEstadoGuardado();
   }
 
   // ---------- KPIs ----------

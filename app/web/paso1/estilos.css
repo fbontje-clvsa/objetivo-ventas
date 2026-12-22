@@ -260,7 +260,7 @@ td.lectura{font-variant-numeric:tabular-nums}
 .aviso table{border-collapse:collapse;margin:4px 0 8px;font-size:12px}
 .aviso th,.aviso td{text-align:left;padding:3px 12px 3px 0;border-bottom:1px solid #EAD48C}
 .aviso .botones{display:inline-flex;gap:6px;flex-wrap:wrap}
-.aviso .btn{height:26px}
+.aviso .btn{height:26px;white-space:nowrap}
 .grilla tr.no-guardado td.nombre{box-shadow:inset 3px 0 0 var(--neg)}
 .marca-no{display:inline-block;margin-left:6px;padding:0 5px;border-radius:8px;background:var(--neg);color:#fff;font-size:10px;font-weight:600;white-space:nowrap}
 .modal h3{font-size:13px;margin:14px 0 4px;color:var(--neg)}

@@ -29,6 +29,18 @@ Abre en <http://127.0.0.1:8080>, con datos inventados que se pierden al cerrar.
 Quién entra se elige con `OV_USUARIO_LOCAL` y el puerto con `PORT`; al arrancar
 muestra las personas disponibles.
 
+Para ver el Paso 1 en cada situación:
+
+| Qué ver | Cómo arrancar |
+|---|---|
+| Cargar | `OV_USUARIO_LOCAL=fede@example.com npm run local` |
+| Solo mirar | `OV_USUARIO_LOCAL=gabi@example.com npm run local` |
+| Sin permiso para el Paso 1 | `OV_USUARIO_LOCAL=ana@example.com npm run local` y entrar a `/paso1` |
+| Dos personas a la vez | `OV_USUARIO_LOCAL=fede@example.com OV_OTRA_PERSONA=caro@example.com npm run local`: la segunda entra por el puerto siguiente |
+| Cambian las bases mientras se carga | agregar `OV_BASES_NUEVAS_EN=60`: a los 60 segundos PRODUCTO ROJO 02 queda discontinuado y PRODUCTO VERDE 03 deja de venir |
+
+En PowerShell las variables se ponen antes: `$env:OV_USUARIO_LOCAL='gabi@example.com'; npm run local`.
+
 ## Pruebas
 
 ```sh

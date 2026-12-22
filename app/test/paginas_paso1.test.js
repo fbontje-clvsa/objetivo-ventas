@@ -124,6 +124,31 @@ test('cargar % y kg, heredar, guardar y volver a abrir', async (t) => {
   assert.equal(otra.kg('ALFA'), p.kg('ALFA'));
 });
 
+test('escribir y tocar directo Guardar: el botón no desaparece antes del clic', async (t) => {
+  const p = await abrir(await levantar(t));
+  await p.listo();
+  const boton = p.$('#btn-guardar');
+  const soltar = (tipo) => boton.dispatchEvent(new p.w.Event(tipo, { bubbles: true }));
+  soltar('pointerdown');
+  p.poner('valor', 'rubro', R02, '9'); // el navegador confirma la celda al apretar en otro lado
+  assert.equal(p.$('#btn-guardar'), boton);
+  assert.equal(boton.disabled, false);
+  soltar('pointerup');
+  boton.click();
+  await p.quieto();
+  assert.equal(p.w.OV_PENDIENTES(), 0);
+  assert.equal(p.kg(R02), '4.091');
+});
+
+test('elegir en una lista redibuja aunque el navegador no avise que se soltó el botón', async (t) => {
+  const p = await abrir(await levantar(t));
+  await p.listo();
+  const lista = p.celda('modo', 'rubro', R02);
+  lista.dispatchEvent(new p.w.Event('pointerdown', { bubbles: true }));
+  p.poner('modo', 'rubro', R02, 'kg');
+  assert.notEqual(p.celda('modo', 'rubro', R02), lista);
+});
+
 test('un número que no se entiende no borra lo que había', async (t) => {
   const p = await abrir(await levantar(t));
   await p.listo();
