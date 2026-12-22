@@ -14,6 +14,9 @@
   const CLAVE_TOTAL = 'TOTAL';
   const METRICAS = [{ id: 'kilos', etiqueta: 'Kilos' }, { id: 'ucos', etiqueta: 'UCOs' }, { id: 'valor', etiqueta: 'Venta $' }, { id: 'margen', etiqueta: 'Margen neto' }];
   const CAMPOS_MET = ['v2025', 'est2026', 'pm2026', 'baseKg', 'cmpKg', 'kg2027'];
+  // Los años que aparecen en los nombres (v2025, est2026, kg2027, "Venta 2025"...) son POSICIONES del ciclo 2027, y no
+  // cambian con el ciclo: v2025 es siempre el último año cerrado. El ciclo sale de listas.ciclo.
+  const CICLO_NOMBRES = 2027;
   const ANIOS_SERIE = [2021, 2022, 2023, 2024, 2025, 2026, 2027];
   // columnas de la hoja Datos (= COLS_DATOS de csv_out.py), 1-based para VLOOKUP
   const COLS_DATOS = ['clave', 'linea', 'linea_larga', 'sublinea', 'rubro', 'id_rubro', 'nombre_sac', 'orden',
@@ -109,12 +112,15 @@
 
   function armarModelo(entrada) {
     const datos = entrada.datos || [], nuevos = entrada.nuevos || [], carga = entrada.carga || [], listasIn = entrada.listas || [];
-    const anualPorClave = new Map();
+    const listas = {};
+    listasIn.forEach(l => { listas[str(l.nombre)] = str(l.valor); });
+    const ciclo = parseNum(listas.ciclo) || CICLO_NOMBRES;
+    const anualPorClave = new Map();         // clave -> { posición: ... }; en la hoja Anual los años son los reales
     (entrada.anual || []).forEach(a => {
       const k = str(a.clave), anio = parseNum(a.anio);
       if (!k || anio === null) return;
       if (!anualPorClave.has(k)) anualPorClave.set(k, {});
-      anualPorClave.get(k)[anio] = { kilos: parseNum(a.kilos) || 0, ucos: parseNum(a.ucos) || 0, valor: parseNum(a.valor) || 0 };
+      anualPorClave.get(k)[anio - (ciclo - CICLO_NOMBRES)] = { kilos: parseNum(a.kilos) || 0, ucos: parseNum(a.ucos) || 0, valor: parseNum(a.valor) || 0 };
     });
     // mercado externo (canal 50, hoja ME): solo para ver la venta con el ME; el objetivo se define sobre MI
     const mePorClave = new Map();
@@ -125,8 +131,6 @@
       ANIOS_SERIE.filter(a => a < 2026).forEach(a => { anual[a] = { kilos: parseNum(d['v' + a]) || 0, ucos: parseNum(d['ucos_' + a]) || 0, valor: 0 }; });
       mePorClave.set(k, { d, m: metricas(d), anual });
     });
-    const listas = {};
-    listasIn.forEach(l => { listas[str(l.nombre)] = str(l.valor); });
     const bases = listas.bases ? listas.bases.split('|') : BASES.slice();
     const modos = listas.modos ? listas.modos.split('|') : MODOS.slice();
 
@@ -197,7 +201,7 @@
     });
 
     return {
-      perCierre: listas.per_cierre || '', bases, modos, listas, raiz: total, nodos, indice, carga: cargaMap, hayMe: mePorClave.size > 0,
+      ciclo, perCierre: listas.per_cierre || '', bases, modos, listas, raiz: total, nodos, indice, carga: cargaMap, hayMe: mePorClave.size > 0,
       entrada: { datos, nuevos, listas: listasIn, anual: entrada.anual || [], me: entrada.me || [] },
     };
   }
@@ -368,7 +372,7 @@
     return fila && fila.met && fila.met[metrica] ? (fila.met[metrica][campo] || 0) : 0;
   }
 
-  /** Serie por año del nodo `clave` (TOTAL, línea, sublínea o rubro) en la métrica: 2021-2025 real (hoja Anual),
+  /** Serie por año (real: 2022-2028 en el ciclo 2028) del nodo `clave` (TOTAL, línea, sublínea o rubro) en la métrica: 2021-2025 real (hoja Anual),
    *  2026 estimado (con PM como marca) y 2027 según el OV cargado. Margen histórico = kilos reales × mn (mide mix). */
   function serieAnual(calc, clave, metrica) {
     const modelo = calc.modelo;
@@ -377,12 +381,13 @@
     const rubros = [];
     (function rec(n) { if (n.nivel === 'rubro') rubros.push(n); else (n.hijos || []).forEach(rec); }(nodo));
     const fila = calc.porClave.get(nodo.clave);
-    return ANIOS_SERIE.map(anio => {
-      if (anio === 2026) return { anio, tipo: 'est', valor: valorMetrica(fila, metrica, 'est2026'), pm: valorMetrica(fila, metrica, 'pm2026') };
-      if (anio === 2027) return { anio, tipo: 'ov', valor: valorMetrica(fila, metrica, 'kg2027') };
+    return ANIOS_SERIE.map(pos => {
+      const anio = pos + modelo.ciclo - CICLO_NOMBRES;
+      if (pos === 2026) return { anio, tipo: 'est', valor: valorMetrica(fila, metrica, 'est2026'), pm: valorMetrica(fila, metrica, 'pm2026') };
+      if (pos === 2027) return { anio, tipo: 'ov', valor: valorMetrica(fila, metrica, 'kg2027') };
       let v = 0;
       rubros.forEach(r => {
-        const a = (r.anual || {})[anio];
+        const a = (r.anual || {})[pos];
         if (!a) return;
         const fr = calc.porClave.get(r.clave);
         if (metrica === 'kilos') v += a.kilos;
@@ -391,7 +396,7 @@
         else v += a.kilos * ((fr && fr.mn) || 0);
       });
       // ME: kilos y UCOs reales del año (venta $ y margen son solo MI)
-      if (calc.conME && (metrica === 'kilos' || metrica === 'ucos')) rubros.forEach(r => { const b = r.me && r.me.anual[anio]; if (b) v += b[metrica]; });
+      if (calc.conME && (metrica === 'kilos' || metrica === 'ucos')) rubros.forEach(r => { const b = r.me && r.me.anual[pos]; if (b) v += b[metrica]; });
       return { anio, tipo: 'real', valor: v };
     });
   }
