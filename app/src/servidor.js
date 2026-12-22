@@ -6,9 +6,11 @@ const { contexto, permisoPara, vistaDe, ErrorAcceso } = require('./accesos');
 const { crearRegistro, ejecutar, resolverVista, GC } = require('./api');
 const { conCache } = require('./cache');
 const { ErrorNoDisponible, respuestaDeError, paraRegistro } = require('./errores');
-const { armarPagina, paginaSinAcceso, paginaDeAviso, seccionesDe, aviso } = require('./paginas');
+const { armarPagina, PAGINA_PASO1, paginaSinAcceso, paginaDeAviso, seccionesDe, aviso } = require('./paginas');
 
 const WEB = path.join(__dirname, '../web');
+// SheetJS, para importar y exportar Excel: la versión "mini" alcanza, porque solo se usan .xlsx.
+const XLSX = require.resolve('@e965/xlsx/dist/xlsx.mini.min.js');
 const ACCESOS_MS = 60_000;
 const ETAPA_MS = 5_000;
 const LIMITE_CUERPO = 10 * 1024 * 1024;
@@ -16,7 +18,6 @@ const porNombre = new Intl.Collator('es').compare;
 
 const EN_PREPARACION = {
   tablero: ['Tablero', 'El Tablero está en preparación. Acá vas a ver el avance de la carga.'],
-  paso1: ['Paso 1', 'El Paso 1 está en preparación.'],
   paso2: ['Paso 2', 'El Paso 2 está en preparación. Acá se va a cargar el objetivo de una sucursal por vez.'],
   admin: ['Administración', 'Administración está en preparación. Acá se van a manejar los accesos, las etapas y las bases.'],
 };
@@ -146,7 +147,7 @@ function crearServidor({ config, almacen: original, identidad, servicios = {}, r
   };
 
   app.get('/', pagina('tablero', (ctx) => ({ datos: { tableroGeneral: ctx.tablero } })));
-  app.get('/paso1', pagina('paso1'));
+  app.get('/paso1', pagina('paso1', () => PAGINA_PASO1));
   app.get('/paso2', pagina('paso2', (ctx, req) => {
     const pedida = req.query.suc || null;
     const vista = pedida === null ? ctx.predeterminada ?? (ctx.gc ? GC : null) : resolverVista(ctx, pedida).vista;
@@ -164,6 +165,7 @@ function crearServidor({ config, almacen: original, identidad, servicios = {}, r
     }));
   });
 
+  app.get('/paso1/xlsx.js', (req, res) => { res.sendFile(XLSX, { cacheControl: false, headers: { 'Cache-Control': 'no-cache' } }); });
   app.use(express.static(WEB, {
     index: false, redirect: false, dotfiles: 'ignore', setHeaders: (res) => { res.set('Cache-Control', 'no-cache'); },
   }));

@@ -68,6 +68,14 @@ ${cabeza}`,
   });
 }
 
+// La pantalla se dibuja en el navegador; `defer` mantiene el orden y espera al documento.
+const PAGINA_PASO1 = Object.freeze({
+  cabeza: `<link rel="stylesheet" href="/paso1/estilos.css">
+${['logo', 'calculo', 'app'].map((a) => `<script defer src="/paso1/${a}.js"></script>`).join('\n')}
+`,
+  cuerpo: '<div id="app"><div class="cargando" role="status">Cargando datos…</div></div>',
+});
+
 const aviso = (titulo, ...parrafos) => `<section class="ov-aviso"><h1>${escapar(titulo)}</h1>${
   parrafos.map((p) => `<p>${escapar(p)}</p>`).join('')}</section>`;
 
@@ -93,5 +101,5 @@ function paginaDeAviso({ titulo, textos, enlace }) {
 }
 
 module.exports = {
-  armarPagina, paginaSinAcceso, paginaDeAviso, seccionesDe, opcionesDe, nombreVista, aviso, escapar, jsonSeguro,
+  armarPagina, PAGINA_PASO1, paginaSinAcceso, paginaDeAviso, seccionesDe, opcionesDe, nombreVista, aviso, escapar, jsonSeguro,
 };

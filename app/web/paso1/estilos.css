@@ -2,11 +2,11 @@
   --blue:#123C8C;--blue-dark:#0C2C69;--blue-soft:#EAF0FB;--blue-line:#D8E1F3;--yellow:#FFC20E;--yellow-soft:#FFF4CC;
   --bg:#ffffff;--text:#1B2333;--muted:#6B7280;--teal:#0E9A78;--border:#E7EAF1;--row-hover:#F4F7FD;
   --neg:#C0392B;--pos:#1E824C;--grey:#9AA3B5;--grey-soft:#F2F4F8;
-  --font:'Open Sans','Segoe UI',system-ui,Arial,sans-serif;
+  --font:'Segoe UI',system-ui,Arial,sans-serif;
 }
 *{box-sizing:border-box}
 html,body{margin:0;background:var(--bg);color:var(--text);font-family:var(--font);font-size:13px;line-height:1.35}
-body{padding:0 16px 32px}
+#ov-contenido{padding:0 16px 32px}
 button,input,select{font-family:inherit;font-size:inherit;color:inherit}
 .num{font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
 .pos{color:var(--pos)}.neg{color:var(--neg)}.muted{color:var(--muted)}
@@ -23,12 +23,12 @@ button,input,select{font-family:inherit;font-size:inherit;color:inherit}
 .pop-datos{display:inline;margin-left:4px}
 .pop-datos::before{content:'·';margin-right:6px}
 .pill-datos{display:inline;color:var(--muted);white-space:nowrap;cursor:help}
-.pill-datos:hover,.pill-datos:focus-visible{color:var(--blue);outline:none}
+.pill-datos:hover,.pill-datos:focus-visible{color:var(--blue)}
 .marca .logo{height:44px;width:auto;display:block}
 .cab h1{margin:0;font-size:18px;font-weight:700;color:var(--blue);letter-spacing:.2px}
 .cab h1 small{display:block;font-size:11px;font-weight:400;color:var(--muted);letter-spacing:.4px;text-transform:uppercase}
 .ctl{display:flex;flex-direction:column;gap:3px}
-.ctl label{font-size:10.5px;text-transform:uppercase;letter-spacing:.5px;color:var(--muted)}
+.ctl label,.ctl .rotulo{font-size:10.5px;text-transform:uppercase;letter-spacing:.5px;color:var(--muted)}
 .ctl select,.ctl input{height:30px;border:1px solid var(--border);border-radius:4px;padding:0 8px;background:#fff;min-width:140px}
 .ctl input.pct{width:90px;min-width:0;text-align:right}
 .seg{display:inline-flex;border:1px solid var(--blue-line);border-radius:4px;overflow:hidden;height:30px}
@@ -153,8 +153,8 @@ body.redimensionando{cursor:col-resize;user-select:none}
 /* grilla */
 .tabla-wrap{overflow:auto;border:1px solid var(--border);border-radius:4px;max-height:calc(100vh - var(--enc-h, 160px) - 16px)}
 /* sin gráficos: la página mide justo la pantalla y la grilla ocupa lo que queda (no hay que bajar) */
-body.pantalla{padding-bottom:0}
-body.pantalla #app{display:flex;flex-direction:column;height:100vh;height:100dvh}
+body.pantalla #ov-contenido{padding-bottom:0}
+body.pantalla #app{display:flex;flex-direction:column;height:calc(100vh - var(--menu-h, 44px));height:calc(100dvh - var(--menu-h, 44px))}
 body.pantalla #app > *{flex-shrink:0}
 body.pantalla #app > .tabla-wrap{flex:1 1 auto;min-height:180px;max-height:none;margin-bottom:12px}
 table.grilla{border-collapse:separate;border-spacing:0;width:max-content;min-width:100%}
@@ -187,7 +187,7 @@ table.grilla{border-collapse:separate;border-spacing:0;width:max-content;min-wid
 .grilla tbody tr td.sem-max{background:#E6F4EC;color:#17693D}
 .grilla tbody tr.disc td.sem-min,.grilla tbody tr.disc td.sem-max{background:transparent;color:inherit}
 .grilla td.estado{font-size:10.5px;text-transform:uppercase;letter-spacing:.3px;color:var(--muted);text-align:center}
-.plegar{cursor:pointer;color:var(--blue);font-weight:700;display:inline-block;width:14px}
+.plegar{cursor:pointer;color:var(--blue);font-weight:700;display:inline-block;width:14px;border:0;background:none;padding:0;text-align:left;line-height:inherit}
 .origen{display:inline-block;font-size:10px;padding:0 5px;border-radius:8px;border:1px solid var(--blue-line);color:var(--muted);text-align:center;min-width:60px}
 .origen.propio{background:var(--blue);color:#fff;border-color:var(--blue)}
 .origen.sublinea,.origen.linea{background:var(--yellow-soft);color:var(--blue-dark);border-color:var(--yellow)}
@@ -216,7 +216,7 @@ body.con-me .cab{border-bottom-color:var(--yellow)}
 .grilla tr.solo-me td{color:var(--muted);font-style:italic}
 .grilla tr.solo-me td.edit{background:var(--grey-soft)}
 .migas{display:flex;gap:6px;align-items:center}
-/* solo lectura (lector del Sheet) */
+/* solo lectura */
 .chip-lectura{display:inline-block;background:var(--blue-soft);color:var(--blue);border-radius:10px;padding:3px 10px;font-size:12px;font-weight:600}
 td.lectura{font-variant-numeric:tabular-nums}
 
@@ -243,3 +243,55 @@ td.lectura{font-variant-numeric:tabular-nums}
 .btn-columnas{height:30px;border:1px solid var(--blue-line);border-radius:4px;background:#fff;color:var(--blue);font-weight:600;padding:0 12px;cursor:pointer}
 /* Sí / No: las dos mitades llenan el recuadro (el título es más ancho que los botones) */
 .seg.si-no button { flex: 1 1 0; text-align: center; justify-content: center; }
+
+.valor-fijo{height:30px;display:flex;align-items:center;font-weight:600;color:var(--blue-dark)}
+.cargando p{margin:0 0 12px}
+
+/* foco visible en todo lo que se puede tocar */
+#app :focus-visible,.modal :focus-visible{outline:2px solid var(--blue);outline-offset:1px}
+.seg button:focus-visible{outline-offset:-3px}
+.seg button.on:focus-visible,.puntos button:focus-visible,.redim:focus-visible{outline-color:var(--yellow)}
+.graf rect:focus-visible{outline:none;stroke:var(--blue-dark);stroke-width:3}
+
+/* avisos que se quedan hasta cerrarlos */
+.avisos{display:flex;flex-direction:column;gap:8px;margin:10px 0 0;max-height:38vh;overflow:auto}
+.aviso{border:1px solid #E0B93A;border-left-width:4px;border-radius:4px;background:var(--yellow-soft);padding:8px 12px;overflow-x:auto}
+.aviso p{margin:3px 0;overflow-wrap:anywhere}
+.aviso table{border-collapse:collapse;margin:4px 0 8px;font-size:12px}
+.aviso th,.aviso td{text-align:left;padding:3px 12px 3px 0;border-bottom:1px solid #EAD48C}
+.aviso .botones{display:inline-flex;gap:6px;flex-wrap:wrap}
+.aviso .btn{height:26px}
+.grilla tr.no-guardado td.nombre{box-shadow:inset 3px 0 0 var(--neg)}
+.marca-no{display:inline-block;margin-left:6px;padding:0 5px;border-radius:8px;background:var(--neg);color:#fff;font-size:10px;font-weight:600;white-space:nowrap}
+.modal h3{font-size:13px;margin:14px 0 4px;color:var(--neg)}
+.modal td{overflow-wrap:anywhere}
+
+/* pantallas angostas: la cabecera baja con la página y en la tabla queda fijo solo el rubro */
+@media (max-width:700px){
+  #ov-contenido{padding:0 10px 20px}
+  .encabezado{position:static}
+  .marca{margin-right:0}
+  .acciones{margin-left:0}
+  .kpis,.kpis.comp{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .kpi{padding:6px 8px;min-width:0}
+  .kpi .v{font-size:17px}
+  body.pantalla #app{height:auto}
+  body.pantalla #app > .tabla-wrap{flex:none;max-height:75vh}
+  .grilla .c1,.grilla .c2{left:auto}
+  .grilla td.c1,.grilla td.c2{position:static}
+  .grilla .c3{left:0}
+  .filtros .ctl{flex:1 1 140px;min-width:0}
+  .filtros .ctl select{width:100%}
+  .vista{margin-left:0}
+  .pop{position:static}
+  .pop-cuerpo,.pop-alertas .pop-cuerpo{left:10px;right:10px;top:auto;width:auto;max-width:none}
+  .pop-cuerpo::before{display:none}
+  .carrusel-cuerpo{flex-wrap:wrap}
+  .carrusel-cuerpo .graf.grande{order:-1;flex-basis:100%;overflow-x:auto}
+  .graf.grande svg{min-width:640px}
+  .flecha{height:40px;flex:1}
+  .graf.grande h3{flex-wrap:wrap}
+  .modal .campos{grid-template-columns:1fr}
+  .modal{overflow-x:auto}
+  .toast{width:max-content;max-width:calc(100vw - 24px)}
+}

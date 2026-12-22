@@ -13,6 +13,8 @@ const LANZAMIENTO = 'BETA|BETA DOS|PRODUCTO BLANCO 25';
 const RENOMBRADO = ['GAMA|GAMA UNO|PRODUCTO ROJO 14', 'GAMA|GAMA UNO|PRODUCTO NARANJA 14'];
 // Cambió de sublínea con el mismo nombre: las bases lo unen solas, sin que nadie lo cargue.
 const MUDADO = ['DELTA|DELTA UNO|PRODUCTO AZUL 19', 'DELTA|DELTA DOS|PRODUCTO AZUL 19'];
+// Lo que cambia cambiarBases(): uno queda discontinuado y otro ya no viene.
+const BAJAS = { disc: 'ALFA|ALFA UNO|PRODUCTO ROJO 02', falta: 'ALFA|ALFA UNO|PRODUCTO VERDE 03' };
 const SOLO_EXTERNO = 'DELTA|DELTA UNO|PRODUCTO EXPORTADO 26';
 const MESES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
 
@@ -60,7 +62,7 @@ function cuentas(n, { ciclo, cierre, escala = 1, historia = true, venta = true, 
 }
 
 // Las partes de una versión de bases, como las deja bases/ovbases/paso1/armar.py.
-function partes(ciclo, { cierre, conLanzamiento = false, conCambios = false, ajustePm = 1 }) {
+function partes(ciclo, { cierre, conLanzamiento = false, conCambios = false, conBajas = false, ajustePm = 1 }) {
   const datos = [], anual = [], serie = [], margen = [], me = [];
   const agregar = (r, clave, nombre, opciones, estado) => {
     const { m, anios, serie: meses } = cuentas(r.n, { ciclo, cierre, ajustePm, ...opciones });
@@ -89,7 +91,8 @@ function partes(ciclo, { cierre, conLanzamiento = false, conCambios = false, aju
     const clave = uniones.find(([desde]) => desde === viejo.clave)?.[1] ?? viejo.clave;
     const [, sublinea, nombre] = clave.split('|');
     const r = { ...viejo, sublinea };
-    if (r.clave === DISCONTINUADO) {
+    if (conBajas && r.clave === BAJAS.falta) continue;
+    if (r.clave === DISCONTINUADO || (conBajas && r.clave === BAJAS.disc)) {
       const antes = cuentas(r.n, { ciclo, cierre }).m;
       const m = agregar(r, clave, nombre, { venta: false }, 'disc');
       Object.assign(datos.at(-1), m, { v2021: antes.v2021, v2022: antes.v2022 });
@@ -114,6 +117,10 @@ function partes(ciclo, { cierre, conLanzamiento = false, conCambios = false, aju
   return { datos, serie, margen, anual, me, listas: Object.entries(listas).map(([nombre, valor]) => ({ nombre, valor: String(valor) })), avisos: [], equivalencias: uniones.map(([desde, hasta]) => ({ tipo: 'rubro', desde, hasta })) };
 }
 
+const version = (ciclo, numero, estado, cierre) => ({ paso: 1, version: numero, estado, per_cierre: `${ciclo - 1}${dos(cierre)}` });
+const filasDe = (numero, deParte) => Object.entries(deParte).map(([parte, filas]) => ({ version: numero, vista: 'PASO1', parte, json: JSON.stringify(filas) }));
+const SEGUNDAS = { cierre: 10, conLanzamiento: true, conCambios: true, ajustePm: 1.04 };
+
 // Dos cierres: con el de septiembre se carga y se saca una foto; con el de octubre cambian la
 // venta y el PM, aparece un lanzamiento, un rubro cambia de nombre y otro de sublínea. Así el Comparativo tiene
 // algo de cada cosa.
@@ -125,8 +132,6 @@ async function sembrarPaso1(almacen, ciclo) {
     const { BASES = 0 } = await almacen.versiones(ciclo);
     await almacen.commit({ ciclo, id: `prueba-bases-${nro += 1}`, usuario: 'prueba@example.com', accion, versiones: { BASES }, filas });
   };
-  const version = (numero, estado, cierre) => ({ paso: 1, version: numero, estado, per_cierre: `${ciclo - 1}${dos(cierre)}` });
-  const filasDe = (numero, deParte) => Object.entries(deParte).map(([parte, filas]) => ({ version: numero, vista: 'PASO1', parte, json: JSON.stringify(filas) }));
   const cargar = async (email, cambios) => {
     let modelo = OV.armarModelo(await paso1.getEstado(ctx(email)));
     const logs = cambios.map(([nivel, clave, campo, valor]) => {
@@ -137,7 +142,7 @@ async function sembrarPaso1(almacen, ciclo) {
     await paso1.guardar(ctx(email), { cambios: logs, carga: OV.filasCarga(modelo) });
   };
 
-  await sembrar('prueba', { bases_versiones: [version(1, 'activa', 9)], bases_paso1: filasDe(1, partes(ciclo, { cierre: 9 })) });
+  await sembrar('prueba', { bases_versiones: [version(ciclo, 1, 'activa', 9)], bases_paso1: filasDe(1, partes(ciclo, { cierre: 9 })) });
   const [r1, , , r4, , , r7] = rubros();
   await cargar('fede@example.com', [
     ['general', OV.CLAVE_GENERAL, 'valor', 0.03], ['linea', 'BETA', 'valor', 0.05], ['sublinea', 'GAMA|GAMA UNO', 'base', 'PM 2026'],
@@ -146,11 +151,24 @@ async function sembrarPaso1(almacen, ciclo) {
   await paso1.fotoPaso1(ctx('caro@example.com'));
 
   await sembrar('prueba', {
-    bases_versiones: [version(1, 'lista', 9), version(2, 'activa', 10)],
-    bases_paso1: filasDe(2, partes(ciclo, { cierre: 10, conLanzamiento: true, conCambios: true, ajustePm: 1.04 })),
+    bases_versiones: [version(ciclo, 1, 'lista', 9), version(ciclo, 2, 'activa', 10)],
+    bases_paso1: filasDe(2, partes(ciclo, SEGUNDAS)),
     referencias: [{ nombre: 'equivalencias', version: 1, fila: 1, datos: { tipo: 'rubro', desde: RENOMBRADO[0], hasta: RENOMBRADO[1] } }],
   });
   await cargar('caro@example.com', [['rubro', r7.clave, 'valor', 0.12]]);
 }
 
-module.exports = { sembrarPaso1 };
+// Activa otras bases, como haría la administradora con gente cargando: quien tenía la página
+// abierta y tocó alguno de los BAJAS no lo puede guardar.
+async function cambiarBases(almacen, ciclo) {
+  const { BASES = 0 } = await almacen.versiones(ciclo);
+  await almacen.commit({
+    ciclo, id: 'prueba-bases-nuevas', usuario: 'prueba@example.com', accion: 'prueba', versiones: { BASES },
+    filas: {
+      bases_versiones: [version(ciclo, 2, 'lista', 10), version(ciclo, 3, 'activa', 10)],
+      bases_paso1: filasDe(3, partes(ciclo, { ...SEGUNDAS, conBajas: true })),
+    },
+  });
+}
+
+module.exports = { sembrarPaso1, cambiarBases };
