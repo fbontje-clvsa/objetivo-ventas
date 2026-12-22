@@ -496,3 +496,23 @@ test('lo que se inyecta en la página va escapado', async (t) => {
   const nadie = await pedir('/', '<b>x');
   assert.doesNotMatch(await nadie.text(), /<b>x/);
 });
+
+test('los errores propios del almacén pasan como están, no como caída', async (t) => {
+  const { llamar } = await levantar(t, {
+    metodos: (definir, { almacen }) => {
+      const guardar = (versiones) => (ctx) => almacen.commit({ ciclo: ctx.ciclo, id: ctx.id, usuario: ctx.email, versiones });
+      definir('guardar', { ambito: 'paso1', permiso: 'cargar' }, guardar({ PASO1: 0 }));
+      definir('viejo', { ambito: 'paso1', permiso: 'cargar' }, guardar({ PASO1: 7 }));
+    },
+  });
+  assert.deepEqual((await llamar('caro', 'guardar')).resultado, { versiones: { PASO1: 1 }, repetido: false });
+  assert.equal((await llamar('caro', 'guardar')).resultado.repetido, true, 'el id del navegador llega al almacén');
+  const r = await llamar('caro', 'viejo', [], { cuerpo: '{"args":[],"id":"otro-id-nuevo"}' });
+  assert.equal(r.status, 409);
+  assert.equal(r.codigo, 'version');
+});
+
+test('una sucursal escrita de dos formas aparece una sola vez', async (t) => {
+  const { pedir } = await levantar(t, { servicios: { sucursales: async () => ['Río Cuarto', 'Rio Cuarto', 'Salta'] } });
+  assert.deepEqual(datosDe(await (await pedir('/paso2', 'caro')).text()).opciones, ['Río Cuarto', 'Salta', 'GC']);
+});
