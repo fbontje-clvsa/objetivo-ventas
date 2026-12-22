@@ -189,7 +189,8 @@
 
     const nodos = [], indice = new Map();
     (function rec(n) { nodos.push(n); indice.set(n.clave, n); (n.hijos || []).forEach(rec); }(total));
-    nodos.forEach(n => { if (n.nivel === 'linea' || n.nivel === 'sublinea') n.soloMe = n.hijos.every(h => h.soloMe); });
+    // de abajo para arriba: la línea mira lo que ya se marcó en sus sublíneas
+    nodos.slice().reverse().forEach(n => { if (n.nivel === 'linea' || n.nivel === 'sublinea') n.soloMe = n.hijos.every(h => !!h.soloMe); });
 
     const cargaMap = new Map();
     carga.forEach(c => {
@@ -204,6 +205,29 @@
       ciclo, perCierre: listas.per_cierre || '', bases, modos, listas, raiz: total, nodos, indice, carga: cargaMap, hayMe: mePorClave.size > 0,
       entrada: { datos, nuevos, listas: listasIn, anual: entrada.anual || [], me: entrada.me || [] },
     };
+  }
+
+  /** Cómo se ve una base: "2026 estimado" (nombre interno) es "2027 estimado" en el ciclo 2028. */
+  function textosBases(modelo) {
+    const t = str(modelo.listas.bases_texto).split('|');
+    return t.length === modelo.bases.length && t.every(x => x) ? t
+      : modelo.bases.map(b => b.replace(/\d{4}/, a => String(+a + modelo.ciclo - CICLO_NOMBRES)));
+  }
+  function textoBase(modelo, base) {
+    const i = modelo.bases.indexOf(base);
+    return i < 0 ? str(base) : textosBases(modelo)[i];
+  }
+  /** Lo contrario: '' si está vacío, null si ese texto no es una base de este ciclo. */
+  function baseDeTexto(modelo, texto) {
+    const t = str(texto);
+    return t === '' ? '' : modelo.bases[textosBases(modelo).indexOf(t)] || null;
+  }
+  /** El rubro de las bases con ese nombre, si hoy cuenta: ese no se agrega a mano. Un discontinuado se puede
+   *  relanzar, y uno que vende solo en el mercado externo no lleva objetivo. */
+  function rubroEnBases(modelo, linea, sublinea, rubro) {
+    const igual = (a, b) => str(a).toLocaleUpperCase('es') === str(b).toLocaleUpperCase('es');
+    return modelo.nodos.find(n => n.nivel === 'rubro' && !n.nuevo && !n.soloMe && n.estado !== 'disc' &&
+      (igual(n.linea, linea) || igual(n.lineaLarga, linea)) && igual(n.sublinea, sublinea) && (igual(n.rubro, rubro) || igual(n.nombre, rubro))) || null;
   }
 
   function claveNuevo(linea, sublinea, rubro) { return 'NUEVO|' + str(linea) + '|' + str(sublinea) + '|' + str(rubro); }
@@ -497,7 +521,7 @@
     const linea = str(n.linea), sublinea = str(n.sublinea), rubro = str(n.rubro);
     if (!linea || !sublinea || !rubro) throw new Error('línea, sublínea y rubro son obligatorios');
     const kg = parseNum(n.kg);
-    if (kg === null) throw new Error('kg 2027 es obligatorio');
+    if (kg === null) throw new Error('faltan los kilos');
     const clave = claveNuevo(linea, sublinea, rubro);
     if (modelo.indice.has(clave)) throw new Error('el rubro ya existe: ' + clave);
     const nuevo = { clave, linea, sublinea, rubro, id_rubro: str(n.idRubro), mn_est: vacio(parseNum(n.mn)) ? '' : parseNum(n.mn), activo: 'si' };
@@ -510,48 +534,71 @@
   }
 
   // ---------- importación ----------
+  /** Qué cambia si se aplica el Excel. `noAplicadas` es lo que se escribió y no se puede usar, con el motivo;
+   *  `ignoradas`, las claves que no se conocen. `modo` y `valor` se aplican juntos o no se aplica ninguno. */
   function diffImportacion(modelo, celdas, nuevosExcel) {
-    const cambios = [], ignoradas = [];
+    const cambios = [], ignoradas = [], noAplicadas = [];
     (celdas || []).forEach(c => {
       const nivel = str(c.nivel), clave = str(c.clave);
+      const act = getCarga(modelo, nivel, clave), valorAct = vacio(act.valor) ? null : act.valor;
+      let nuevaBase = baseDeTexto(modelo, c.base);
+      const nuevoModo = str(c.modo).toLowerCase(), nuevoValor = parseNum(c.valor);
+      const no = (campo, valor, motivo) => noAplicadas.push({ nivel, clave, campo, valor, motivo });
       if (nivel !== 'general') {
         const n = modelo.indice.get(clave);
         if (!n || n.nivel !== nivel) { ignoradas.push(clave); return; }
-        if (n.estado === 'disc') return;
+        if (n.estado === 'disc' || n.soloMe) {
+          const motivo = n.estado === 'disc' ? 'El rubro está discontinuado y no lleva carga. Para relanzarlo, cargalo en la hoja Nuevos.' : 'Vende solo en el mercado externo: no lleva carga.';
+          if (nuevaBase !== (act.base || '')) no('base', c.base, motivo);
+          if (nuevoModo !== (act.modo || '') && !vacio(nuevoModo) && vacio(c.valor)) no('modo', c.modo, motivo);
+          if (!vacio(c.valor) && nuevoValor !== valorAct) no('valor', c.valor, motivo);
+          return;
+        }
       }
-      const act = getCarga(modelo, nivel, clave);
-      let nuevaBase = str(c.base);
-      if (nivel === 'general' && nuevaBase === modelo.bases[0] && !act.base) nuevaBase = '';   // la base por defecto equivale a vacío
-      const nuevoModo = nivel === 'rubro' ? str(c.modo) : '', nuevoValor = parseNum(c.valor);
-      if (nuevaBase !== (act.base || '')) cambios.push({ nivel, clave, campo: 'base', anterior: act.base || null, nuevo: nuevaBase || null });
+      if (nuevaBase === null) no('base', c.base, 'No es una de las bases: ' + textosBases(modelo).join(', ') + '.');
+      else {
+        if (nivel === 'general' && nuevaBase === modelo.bases[0] && !act.base) nuevaBase = '';   // la base por defecto equivale a vacío
+        if (nuevaBase !== (act.base || '')) cambios.push({ nivel, clave, campo: 'base', anterior: act.base || null, nuevo: nuevaBase || null });
+      }
+      const kgAfuera = nivel !== 'rubro' && nuevoModo === 'kg';
+      const malModo = kgAfuera || (nuevoModo !== '' && !MODOS.includes(nuevoModo)), malValor = !vacio(c.valor) && nuevoValor === null;
+      if (malModo || malValor) {
+        if (malModo) no('modo', c.modo, kgAfuera ? 'Los kilos se cargan solo por rubro.' : 'El modo tiene que ser % o kg.');
+        if (malValor) no('valor', c.valor, 'No es un número.');
+        else if (nuevoValor !== valorAct) no('valor', c.valor, 'Va junto con el modo, que no se pudo usar.');
+        return;
+      }
       const modoAct = act.modo || '';
-      if (nivel === 'rubro' && nuevoModo !== modoAct && !(vacio(nuevoValor) && vacio(act.valor)) && (nuevoModo === 'kg' || modoAct === 'kg')) {
+      if (nivel === 'rubro' && nuevoModo !== modoAct && !(nuevoValor === null && valorAct === null) && (nuevoModo === 'kg' || modoAct === 'kg')) {
         cambios.push({ nivel, clave, campo: 'modo', anterior: modoAct || null, nuevo: nuevoModo || null });
       }
-      if (!(vacio(nuevoValor) && vacio(act.valor)) && nuevoValor !== act.valor) {
-        cambios.push({ nivel, clave, campo: 'valor', anterior: vacio(act.valor) ? null : act.valor, nuevo: vacio(nuevoValor) ? null : nuevoValor });
-      }
+      if (nuevoValor !== valorAct) cambios.push({ nivel, clave, campo: 'valor', anterior: valorAct, nuevo: nuevoValor });
     });
     const nuevos = [];
     const porNombreLinea = new Map();
     modelo.raiz.hijos.forEach(L => { porNombreLinea.set(L.nombre, L.clave); porNombreLinea.set(L.clave, L.clave); });
     (nuevosExcel || []).forEach(n => {
       let linea = str(n.linea);
-      const sublinea = str(n.sublinea), rubro = str(n.rubro);
-      if (!linea || !sublinea || !rubro) return;
+      const sublinea = str(n.sublinea), rubro = str(n.rubro), kg = parseNum(n.kg_2027);
+      const no = motivo => noAplicadas.push({ nivel: 'rubro', clave: [linea, sublinea, rubro].filter(x => x).join('|'), campo: 'nuevo', valor: vacio(n.kg_2027) ? null : n.kg_2027, motivo });
+      if (!linea || !sublinea || !rubro) { if (linea || sublinea || rubro || !vacio(n.kg_2027)) no('Faltan la línea, la sublínea o el rubro.'); return; }
       linea = porNombreLinea.get(linea) || linea;
       const clave = claveNuevo(linea, sublinea, rubro);
       if (modelo.indice.has(clave)) { ignoradas.push(clave); return; }
-      nuevos.push({ linea, sublinea, rubro, idRubro: str(n.id_rubro), kg: parseNum(n.kg_2027), mn: parseNum(n.mn) });
+      if (rubroEnBases(modelo, linea, sublinea, rubro)) { no('Ya está en las bases: cargá sus kilos en su fila.'); return; }
+      if (nuevos.some(x => claveNuevo(x.linea, x.sublinea, x.rubro) === clave)) { no('Está dos veces en la hoja Nuevos: vale la primera.'); return; }
+      if (kg === null) { no('Faltan los kilos.'); return; }
+      nuevos.push({ linea, sublinea, rubro, idRubro: str(n.id_rubro), kg, mn: parseNum(n.mn) });
     });
-    return { cambios, nuevos, ignoradas };
+    return { cambios, nuevos, ignoradas, noAplicadas };
   }
 
   // ---------- Excel para trabajar offline (fórmulas de la spec v1) ----------
-  const COLS = ['Nivel', 'Línea', 'Sublínea', 'Rubro', 'ID', 'Estado', '2021', '2022', '2023', '2024', '2025', '2026 estimado', 'PM 2026',
-    '12M a cierre', 'TEA 5a', 'TEA 3a', '2026 vs 2025', '2026 vs PM', 'Base', 'Modo', 'Valor', 'Base efectiva', 'Modo efectivo',
-    'Valor efectivo', 'Origen', 'Base kg', 'KG 2027', 'Var vs base', 'Var vs 2026 est', 'Var vs PM 2026', 'Dif kg vs 2026 est', 'Aporte',
-    'MN $/kg ini', 'MN $/kg fin', 'Var MN', 'Masa margen 2027', 'clave'];
+  const colsExcel = ciclo => { const a = n => String(ciclo - n); return ['Nivel', 'Línea', 'Sublínea', 'Rubro', 'ID', 'Estado', a(6), a(5), a(4), a(3), a(2), a(1) + ' estimado', 'PM ' + a(1),
+    '12M a cierre', 'TEA 5a', 'TEA 3a', a(1) + ' vs ' + a(2), a(1) + ' vs PM', 'Base', 'Modo', 'Valor', 'Base efectiva', 'Modo efectivo',
+    'Valor efectivo', 'Origen', 'Base kg', 'KG ' + a(0), 'Var vs base', 'Var vs ' + a(1) + ' est', 'Var vs PM ' + a(1), 'Dif kg vs ' + a(1) + ' est', 'Aporte',
+    'MN $/kg ini', 'MN $/kg fin', 'Var MN', 'Masa margen ' + a(0), 'clave']; };
+  const COLS = colsExcel(CICLO_NOMBRES);     // las posiciones no cambian con el ciclo; los títulos sí
   function colLetra(i) { let s = ''; i += 1; while (i > 0) { const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); } return s; }
   const C = {}; COLS.forEach((n, i) => { C[n] = colLetra(i); });
   const NIVEL_ETIQUETA = { total: 'TOTALES', linea: 'Línea', sublinea: 'SUBLÍNEA', rubro: 'RUBRO' };
@@ -563,14 +610,16 @@
 
   function armarHoja(calc, modelo, espejo) {
     const filas = [], formulas = new Map(), filaPorClave = new Map(), validaciones = [], formatos = new Map();
+    // la hoja espejo busca en Carga, que guarda los nombres internos
+    const verBase = b => (espejo ? b : textoBase(modelo, b));
     const LISTAS = espejo ? 'Listas!$E$2:$E$4' : 'Listas!$A$2:$A$4';
     const vkDatos = (r, col, vacioStr) => 'IFERROR(VLOOKUP($AK' + r + ',Datos!$A:$AC,' + COL_DATOS[col] + ',0),' + (vacioStr ? '""' : '0') + ')';
     const vkCarga = (nivel, claveRef, campo) => 'IFERROR(VLOOKUP("' + nivel + '|"&' + claveRef + ',Carga!$A:$G,' + COL_CARGA[campo] + ',0),"")';
     formatos.set('U2', 'pct');
     const general = getCarga(modelo, 'general', CLAVE_GENERAL);
-    filas.push(['OV 2027 - Paso 1']);
+    filas.push(['OV ' + modelo.ciclo + ' - Paso 1']);
     const f2 = new Array(COLS.length).fill('');
-    f2[17] = 'Base general'; f2[18] = general.base || modelo.bases[0]; f2[19] = '% general'; f2[20] = vacio(general.valor) ? '' : general.valor; f2[36] = CLAVE_GENERAL;
+    f2[17] = 'Base general'; f2[18] = verBase(general.base || modelo.bases[0]); f2[19] = '% general'; f2[20] = vacio(general.valor) ? '' : general.valor; f2[36] = CLAVE_GENERAL;
     if (espejo) {
       f2[18] = ''; f2[20] = '';
       const vb = 'VLOOKUP("general|GENERAL",Carga!$A:$G,' + COL_CARGA.base + ',0)';
@@ -579,8 +628,8 @@
     }
     filas.push(f2);
     const f3 = new Array(COLS.length).fill(''); filas.push(f3);
-    const f4 = new Array(COLS.length).fill(''); f4[11] = 'Total 2026 est'; f4[26] = 'Total KG 2027'; f4[27] = 'Var'; f4[35] = 'Masa margen'; filas.push(f4);
-    filas.push(COLS.slice());
+    const f4 = new Array(COLS.length).fill(''); f4[11] = 'Total ' + (modelo.ciclo - 1) + ' est'; f4[26] = 'Total KG ' + modelo.ciclo; f4[27] = 'Var'; f4[35] = 'Masa margen'; filas.push(f4);
+    filas.push(colsExcel(modelo.ciclo));
     formulas.set('L3', 'L6'); formulas.set('AA3', 'AA6'); formulas.set('AB3', 'AB6'); formulas.set('AJ3', 'AJ6');
     validaciones.push({ ref: 'S2', col: 'S', lista: 'Listas!$A$2:$A$4' });
 
@@ -625,7 +674,7 @@
       if (f.nivel === 'rubro') {
         [f.m.v2021, f.m.v2022, f.m.v2023, f.m.v2024, f.m.v2025, f.m.est2026, f.m.pm2026, f.m.v12m].forEach((v, i) => { fila[6 + i] = v; });
         fila[32] = vacio(f.m.mnIni) ? '' : f.m.mnIni; fila[33] = vacio(f.m.mnFin) ? '' : f.m.mnFin;
-        fila[18] = f.carga.base || ''; fila[19] = f.carga.modo || ''; fila[20] = vacio(f.carga.valor) ? '' : f.carga.valor;
+        fila[18] = verBase(f.carga.base || ''); fila[19] = f.carga.modo || ''; fila[20] = vacio(f.carga.valor) ? '' : f.carga.valor;
         if (espejo) {
           [6, 7, 8, 9, 10, 11, 12, 13].forEach(i => { fila[i] = ''; });
           [['G', 'v2021'], ['H', 'v2022'], ['I', 'v2023'], ['J', 'v2024'], ['K', 'v2025'], ['L', 'est_2026'], ['M', 'pm_2026'], ['N', 'v12m']]
@@ -646,7 +695,7 @@
         formatos.set('U' + r, fmtValor); formatos.set('X' + r, fmtValor);
         const rs = filaPorClave.get(f.padre ? f.padre.clave : modelo.indice.get(f.clave).padre.clave);
         const rl = filaPorClave.get(modelo.indice.get(f.clave).padre.padre.clave);
-        formulas.set('V' + r, 'IF(S' + r + '<>"",S' + r + ',IF(F' + r + '="lanzamiento","PM 2026",IF(S' + rs + '<>"",S' + rs + ',IF(S' + rl + '<>"",S' + rl + ',$S$2))))');
+        formulas.set('V' + r, 'IF(S' + r + '<>"",S' + r + ',IF(F' + r + '="lanzamiento","' + verBase('PM 2026') + '",IF(S' + rs + '<>"",S' + rs + ',IF(S' + rl + '<>"",S' + rl + ',$S$2))))');
         formulas.set('X' + r, 'IF(U' + r + '<>"",U' + r + ',IF(U' + rs + '<>"",U' + rs + ',IF(U' + rl + '<>"",U' + rl + ',$U$2)))');
         formulas.set('W' + r, 'IF(U' + r + '<>"",IF(T' + r + '="kg","kg","%"),"%")');
         formulas.set('Y' + r, 'IF(U' + r + '<>"","propio",IF(U' + rs + '<>"","sublínea",IF(U' + rl + '<>"","línea",IF($U$2<>"","general",""))))');
@@ -659,7 +708,7 @@
           validaciones.push({ ref: 'T' + r, col: 'T', lista: '"%,kg"' });
         }
       } else {
-        fila[18] = f.carga.base || ''; fila[20] = vacio(f.carga.valor) ? '' : f.carga.valor;
+        fila[18] = verBase(f.carga.base || ''); fila[20] = vacio(f.carga.valor) ? '' : f.carga.valor;
         if (f.nivel === 'total') { fila[18] = ''; fila[20] = ''; }
         if (espejo && f.nivel !== 'total') {
           fila[18] = ''; fila[20] = '';
@@ -687,8 +736,8 @@
   }
 
   // ---------- Para ADM COM ----------
-  const HEADER_ADMCOM = ['Linea', 'Sublinea', 'Rubro', 'ID', 'DISC', 2021, 2022, 2023, 2024, 2025, '2026 estimado', 'PM 2026', '12M',
-    'TEA -5', 'TEA -3', '2026 vs 2025', '2026 vs PM', 'VAR 2027', 'KG 2027', 'Vs PM', 'Dif kgs est', 'Aporte a kgs'];
+  const headerAdmCom = ciclo => { const a = n => ciclo - n; return ['Linea', 'Sublinea', 'Rubro', 'ID', 'DISC', a(6), a(5), a(4), a(3), a(2), a(1) + ' estimado', 'PM ' + a(1), '12M',
+    'TEA -5', 'TEA -3', a(1) + ' vs ' + a(2), a(1) + ' vs PM', 'VAR ' + a(0), 'KG ' + a(0), 'Vs PM', 'Dif kgs est', 'Aporte a kgs']; };
   /** Las salidas (ADM COM, Resultado) van siempre contra 2026 estimado, no contra la comparación en pantalla. */
   function calcExport(calc, modelo, excluir) {
     return modelo ? calcular(modelo, { comparar: BASES[0], excluir }) : calc;
@@ -696,7 +745,7 @@
   /** Sale con lo que se ve: si los productos a lanzar están en No, no van. */
   function filasAdmCom(calc, modelo) {
     calc = calcExport(calc, modelo, calc.excluir);
-    const out = [HEADER_ADMCOM.slice()];
+    const out = [headerAdmCom((modelo || calc.modelo).ciclo)];
     const v = x => (x === null || x === undefined ? '' : x);
     calc.filas.forEach(f => {
       const m = f.m;
@@ -803,7 +852,7 @@
   return {
     BASES, MODOS, NIVELES, CLAVE_GENERAL, CLAVE_TOTAL, COLS_EXCEL: COLS, COL: C,
     parseNum, parseEntrada, fmtKg, fmtPct, fmtNum, armarModelo, calcular, aplicarCambio, filasCarga, agregarNuevo, diffImportacion,
-    hojaExcel, hojaEspejo, filasAdmCom, filasResultado, fusionarCarga, claveNuevo, getCarga, claveCarga,
+    textoBase, textosBases, baseDeTexto, rubroEnBases, hojaExcel, hojaEspejo, filasAdmCom, filasResultado, fusionarCarga, claveNuevo, getCarga, claveCarga,
     METRICAS, ANIOS_SERIE, COLS_DATOS, valorMetrica, serieAnual, comparativo, clavesLanzar, COLS_ANTERIOR, EFECTOS,
   };
 }));
