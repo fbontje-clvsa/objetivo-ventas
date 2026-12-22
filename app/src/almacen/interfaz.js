@@ -2,7 +2,17 @@
 //
 //   leer(tabla, filtro)  filas de la vista vigente, o de la tabla si no tiene vista
 //   versiones(ciclo)     {clave: versión}; una clave que falta está en la versión 0
-//   commit(pedido)       guarda todo o nada
+//   commit(pedido)       guarda todo o nada; devuelve {versiones, repetido}
+//
+// Reglas para quien llama:
+// - Leer primero versiones() y DESPUÉS las filas, nunca en paralelo. Al revés se
+//   podrían tener filas viejas con la versión nueva, y pisar lo de otra persona.
+// - `versiones` trae solo las claves que subió ese guardado, con la versión que dejó.
+//   Las de `solo_leidas` no vienen.
+// - `repetido: true` quiere decir que ese id ya había entrado. Confirma solo el PRIMER
+//   contenido mandado con ese id: si después cambió algo, ese cambio NO se guardó. Hay
+//   que releer y guardarlo con un id nuevo. `versiones` es la que dejó aquel guardado,
+//   no la de ahora: si en el medio guardó otra persona, el próximo da ErrorVersion.
 //
 // Todo lo que se puede controlar sin leer la base se controla acá, una sola vez,
 // así los dos almacenes aceptan y rechazan exactamente lo mismo.
@@ -267,8 +277,10 @@ function prepararCommit(pedido) {
   return { ciclo, id, usuario, claves, filas, parametros };
 }
 
-// Lo que devuelve un commit nuevo: las que subieron y las leídas, todas al día.
-const versionesNuevas = ({ claves }) => Object.fromEntries(claves.map((c) => [c.clave, c.esperada + (c.sube ? 1 : 0)]));
+// Lo que devuelve un commit, a partir de sus filas de `guardados`. Sirve igual para uno
+// nuevo y para uno repetido. Si no subió ninguna versión hay una sola fila, sin clave.
+const versionesGuardadas = (guardados) => Object.fromEntries(
+  guardados.filter((g) => g.clave !== null).map((g) => [g.clave, g.version]));
 
 const errorIdAjeno = (id) => new ErrorDatos(`El identificador ${id} ya se usó en un guardado de otra persona o de otro ciclo`);
 
@@ -367,5 +379,5 @@ module.exports = {
   AUTOMATICAS, CANDADO, LIMITE_BYTES, TABLAS,
   ErrorConfiguracion, ErrorDatos, ErrorResultadoDesconocido, ErrorTamano, ErrorVersion,
   claveNatural, conReintento, controlarCiclo, crearAlmacen, crearCola, definicion, errorIdAjeno, filasDeConjunto,
-  normalizarFecha, prepararCommit, prepararFiltro, versionesNuevas,
+  normalizarFecha, prepararCommit, prepararFiltro, versionesGuardadas,
 };

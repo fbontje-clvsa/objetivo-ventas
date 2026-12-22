@@ -1,7 +1,7 @@
 // Almacén en memoria, para el modo local y las pruebas. Se pierde al cerrar.
 const {
   TABLAS, ErrorVersion,
-  claveNatural, controlarCiclo, crearCola, definicion, errorIdAjeno, prepararCommit, prepararFiltro, versionesNuevas,
+  claveNatural, controlarCiclo, crearCola, definicion, errorIdAjeno, prepararCommit, prepararFiltro, versionesGuardadas,
 } = require('./interfaz');
 
 function fechaDeMicros(micros) {
@@ -43,10 +43,10 @@ function crearMemoria({ reloj = Date.now } = {}) {
 
   function escribir(preparado) {
     const { ciclo, id, usuario, claves, filas } = preparado;
-    const previo = tablas.guardados.find((g) => g.id_guardado === id);
-    if (previo) {
-      if (previo.usuario !== usuario || previo.ciclo !== ciclo) throw errorIdAjeno(id);
-      return { versiones: Object.fromEntries(claves.map(({ clave }) => [clave, version(ciclo, clave)])), repetido: true };
+    const previos = tablas.guardados.filter((g) => g.id_guardado === id);
+    if (previos.length) {
+      if (previos.some((g) => g.usuario !== usuario || g.ciclo !== ciclo)) throw errorIdAjeno(id);
+      return { versiones: versionesGuardadas(previos), repetido: true };
     }
     const cambiadas = claves.filter((c) => version(ciclo, c.clave) !== c.esperada);
     if (cambiadas.length) throw new ErrorVersion(cambiadas.map((c) => c.clave));
@@ -66,7 +66,7 @@ function crearMemoria({ reloj = Date.now } = {}) {
       const columnas = Object.keys(TABLAS[nombre].columnas);
       tablas[nombre] = tablas[nombre].concat(conFecha.map((f) => Object.fromEntries(columnas.map((c) => [c, f[c]]))));
     }
-    return { versiones: versionesNuevas(preparado), repetido: false };
+    return { versiones: versionesGuardadas(filas.guardados), repetido: false };
   }
 
   return {

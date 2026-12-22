@@ -11,10 +11,10 @@ const {
 
 const base = { ciclo: 2028, id: 'g1', usuario: 'ana@example.com', accion: 'guardar' };
 
-function armar(responder = () => [{ estado: 'ok', claves: '[]' }]) {
+function armar(responder = () => [{ estado: 'ok', claves: '[]' }], opciones = {}) {
   const pedidos = [];
   const cliente = { query: async (pedido) => { pedidos.push(pedido); return [await responder(pedido)]; } };
-  const almacen = crearBigQuery({ cliente, proyectoDatos: 'proyecto-datos', dataset: 'pruebas', region: 'region-uno' });
+  const almacen = crearBigQuery({ cliente, proyectoDatos: 'proyecto-datos', dataset: 'pruebas', region: 'region-uno', ...opciones });
   return { almacen, pedidos };
 }
 
@@ -59,7 +59,8 @@ test('el guardado va entero dentro de una transacción, y primero toma el candad
   // Qué se controla antes de escribir, y en qué orden se decide.
   const plano = s.join('; ');
   for (const parte of [
-    "SELECT AS STRUCT COUNT(*), COUNTIF(usuario != @usuario OR ciclo != @ciclo) FROM `proyecto-datos.pruebas.guardados` WHERE id_guardado = @id",
+    'SELECT AS STRUCT COUNT(*), COUNTIF(usuario != @usuario OR ciclo != @ciclo), '
+      + "TO_JSON_STRING(ARRAY_AGG(STRUCT(clave, version))) FROM `proyecto-datos.pruebas.guardados` WHERE id_guardado = @id",
     'COUNTIF(filas > 1), COUNTIF(version != esperada),',
     'IFNULL(v.version, 0) AS version',
     "CASE WHEN bloqueadas != 1 THEN 'candado' WHEN ajenos > 0 THEN 'id_ajeno' WHEN previos > 0 THEN 'repetido' "
@@ -107,9 +108,10 @@ test('cada resultado del guardado se traduce', async () => {
   const claves = JSON.stringify([
     { clave: 'Norte', esperada: 0, version: 4, filas: 1 }, { clave: 'PROCESO', esperada: 1, version: 1, filas: 1 }]);
   const pedido = { ...base, versiones: { Norte: 0 }, solo_leidas: { PROCESO: 1 } };
-  const con = (estado) => armar(() => [{ estado, claves }]).almacen.commit(pedido);
-  assert.deepEqual(await con('ok'), { versiones: { Norte: 1, PROCESO: 1 }, repetido: false });
-  assert.deepEqual(await con('repetido'), { versiones: { Norte: 4, PROCESO: 1 }, repetido: true });
+  const guardadas = JSON.stringify([{ clave: 'Norte', version: 1 }]);
+  const con = (estado) => armar(() => [{ estado, claves, guardadas }]).almacen.commit(pedido);
+  assert.deepEqual(await con('ok'), { versiones: { Norte: 1 }, repetido: false });
+  assert.deepEqual(await con('repetido'), { versiones: { Norte: 1 }, repetido: true }, 'la que dejó ese guardado, no la 4 de ahora');
   await assert.rejects(con('version'), (e) => e instanceof ErrorVersion && e.claves.join() === 'Norte' && e.motivo === 'version');
   await assert.rejects(con('id_ajeno'), ErrorDatos);
   await assert.rejects(con('candado'), (e) => e instanceof ErrorConfiguracion && /aplicar\.py/.test(e.message));
@@ -118,8 +120,8 @@ test('cada resultado del guardado se traduce', async () => {
 });
 
 test('un guardado repetido sin claves devuelve versiones vacías', async () => {
-  // TO_JSON_STRING de un ARRAY_AGG sin filas es el texto 'null'.
-  const { almacen } = armar(() => [{ estado: 'repetido', claves: 'null' }]);
+  // Ese guardado dejó una fila sin clave. TO_JSON_STRING de un ARRAY_AGG sin filas es el texto 'null'.
+  const { almacen } = armar(() => [{ estado: 'repetido', claves: 'null', guardadas: '[{"clave":null,"version":null}]' }]);
   assert.deepEqual(await almacen.commit(base), { versiones: {}, repetido: true });
 });
 
@@ -165,6 +167,39 @@ test('la cola manda de a uno, en orden, y sigue después de un error', async () 
   assert.deepEqual(r.map((x) => x.status), ['rejected', 'fulfilled', 'fulfilled']);
   assert.deepEqual(pedidos.map((p) => p.params.id), ['g1', 'g2', 'g3']);
   assert.equal(maximo, 1);
+});
+
+test('si la librería no contesta nunca, el guardado se corta y la cola sigue', { timeout: 5000 }, async () => {
+  const { almacen, pedidos } = armar(({ params }) => (params.id === 'g1' ? new Promise(() => {}) : [{ estado: 'ok', claves: '[]' }]),
+    { limiteMs: 30 });
+  const r = await Promise.allSettled(['g1', 'g2'].map((id) => almacen.commit({ ...base, id })));
+  assert.ok(r[0].reason instanceof ErrorResultadoDesconocido);
+  assert.equal(r[0].reason.id, 'g1');
+  assert.equal(r[1].status, 'fulfilled');
+  assert.equal(pedidos.length, 2);
+});
+
+test('el límite de espera es algo mayor que el de BigQuery y no deja relojes prendidos', async () => {
+  const relojes = [];
+  const { setTimeout: prender, clearTimeout: apagar } = globalThis;
+  globalThis.setTimeout = (fn, ms) => { const r = prender(fn, ms); relojes.push({ r, ms }); return r; };
+  globalThis.clearTimeout = (r) => { relojes.find((x) => x.r === r).apagado = true; apagar(r); };
+  let pedidos;
+  try {
+    for (const responder of [undefined, () => { throw fallo('Syntax error', 'invalidQuery'); }]) {
+      const armado = armar(responder);
+      await armado.almacen.commit(base).catch(() => {});
+      pedidos = armado.pedidos;
+    }
+  } finally {
+    Object.assign(globalThis, { setTimeout: prender, clearTimeout: apagar });
+    relojes.forEach(({ r }) => apagar(r));
+  }
+  assert.equal(relojes.length, 2);
+  for (const { ms, apagado } of relojes) {
+    assert.ok(apagado);
+    assert.ok(ms > pedidos[0].jobTimeoutMs && ms <= pedidos[0].jobTimeoutMs + 30_000);
+  }
 });
 
 test('versiones: el máximo por clave y nunca el candado', async () => {

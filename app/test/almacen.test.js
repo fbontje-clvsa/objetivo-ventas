@@ -63,9 +63,30 @@ function juego(nombre, crear, opciones = {}) {
     const pedido = { id: randomUUID(), versiones: { Norte: 0 }, filas: { paso2_cargas: [carga('Norte', 'a', 1)] } };
     assert.deepEqual(await guardar(pedido), { versiones: { Norte: 1 }, repetido: false });
     await guardar({ versiones: { Norte: 1 } });
-    assert.deepEqual(await guardar(pedido), { versiones: { Norte: 2 }, repetido: true });
+    // La versión que dejó ese guardado, no la de ahora.
+    assert.deepEqual(await guardar({ ...pedido, solo_leidas: { PROCESO: 0 } }), { versiones: { Norte: 1 }, repetido: true });
     assert.equal((await almacen.leer('guardados', { ciclo, id_guardado: pedido.id })).length, 1);
     assert.equal((await almacen.leer('paso2_cargas', { ciclo })).length, 1);
+  });
+
+  probar('un reintento repetido no habilita a pisar lo que otra persona guardó en el medio', async ({ almacen, ciclo, guardar }) => {
+    const de = (usuario, valor, esperada) => ({
+      id: randomUUID(), usuario, versiones: { Norte: esperada }, filas: { paso2_cargas: [carga('Norte', 'a', valor)] },
+    });
+    const deAna = de('ana@example.com', 1, 0);
+    await guardar(deAna); // se corta la respuesta
+    await guardar(de('beto@example.com', 2, 1));
+    const { versiones, repetido } = await guardar(deAna);
+    assert.equal(repetido, true);
+    await assert.rejects(guardar(de('ana@example.com', 3, versiones.Norte)),
+      (e) => e instanceof ErrorVersion && e.claves.join() === 'Norte');
+    assert.deepEqual((await almacen.leer('paso2_cargas', { ciclo })).map((f) => f.valor), [2]);
+  });
+
+  probar('un repetido que no subió ninguna versión no devuelve ninguna', async ({ guardar }) => {
+    const pedido = { id: randomUUID(), solo_leidas: { PROCESO: 0 } };
+    assert.deepEqual(await guardar(pedido), { versiones: {}, repetido: false });
+    assert.deepEqual(await guardar(pedido), { versiones: {}, repetido: true });
   });
 
   probar('el id de otra persona, o de otro ciclo, es un error y no un repetido', async ({ ciclo, guardar }) => {
@@ -82,9 +103,9 @@ function juego(nombre, crear, opciones = {}) {
     }), (e) => e instanceof ErrorVersion && e.claves.join() === 'PROCESO');
     assert.deepEqual(await almacen.versiones(ciclo), { PROCESO: 1 });
     assert.deepEqual(await almacen.leer('paso2_cargas', { ciclo }), []);
-    // Lo leído no sube, y se devuelve junto con lo que subió.
+    // Lo leído no sube, y tampoco se devuelve.
     assert.deepEqual((await guardar({ versiones: { Norte: 0 }, solo_leidas: { PROCESO: 1, ACCESOS: 0 } })).versiones,
-      { Norte: 1, PROCESO: 1, ACCESOS: 0 });
+      { Norte: 1 });
     assert.deepEqual(await almacen.versiones(ciclo), { PROCESO: 1, Norte: 1 });
   });
 
@@ -190,9 +211,77 @@ function juego(nombre, crear, opciones = {}) {
 juego('memoria', () => crearMemoria());
 
 const conBigQuery = process.env.OV_PRUEBA_BQ === '1';
+const soloBigQuery = conBigQuery ? {} : { skip: 'no verificado: falta OV_PRUEBA_BQ=1 y un dataset de prueba' };
 let deBigQuery;
 juego('BigQuery', () => (deBigQuery ??= crearAlmacen(destinoDePrueba(process.env))),
-  conBigQuery ? {} : { skip: 'no verificado: falta OV_PRUEBA_BQ=1 y un dataset de prueba' });
+  soloBigQuery);
+
+// El juego de arriba usa un solo almacén y su cola ordena los guardados: no prueba
+// ni el candado ni la vuelta atrás de BigQuery. Estas dos sí.
+
+test('BigQuery: dos servidores a la vez no se pisan ni repiten claves', soloBigQuery, async () => {
+  const servidores = [1, 2].map(() => crearAlmacen(destinoDePrueba(process.env)));
+  const ciclo = randomInt(10_000, 2_000_000_000);
+  // Lee el valor y guarda uno más, tantas veces como `veces`.
+  const sumar = async (almacen, vista, veces) => {
+    for (let i = 0; i < veces; i += 1) {
+      const id = randomUUID();
+      await conReintento(async () => {
+        const esperada = (await almacen.versiones(ciclo))[vista] ?? 0;
+        const [actual] = await almacen.leer('paso2_cargas', { ciclo, vista });
+        return almacen.commit({
+          ciclo, id, usuario: USUARIO, accion: 'sumar', versiones: { [vista]: esperada },
+          filas: { paso2_cargas: [{ vista, clave: 'a', valor: (actual?.valor ?? 0) + 1 }] },
+        });
+      }, { intentos: 100, plazo: 600_000 });
+    }
+  };
+  const [uno, dos] = servidores;
+  await Promise.all([sumar(uno, 'Norte', 3), sumar(dos, 'Norte', 3), sumar(uno, 'Sur', 2), sumar(dos, 'Este', 2)]);
+
+  const esperadas = { Este: 2, Norte: 6, Sur: 2 };
+  const porVista = (filas, clave, valor) => filas.map((f) => [f[clave], f[valor]]).sort();
+  assert.deepEqual(porVista(await uno.leer('paso2_cargas', { ciclo }), 'vista', 'valor'), Object.entries(esperadas));
+  // Una fila por clave: si dos servidores la crearan a la vez, habría dos.
+  assert.deepEqual(porVista(await uno.leer('vistas_version', { ciclo }), 'clave', 'version'), Object.entries(esperadas));
+  const guardados = await uno.leer('guardados', { ciclo });
+  assert.equal(new Set(guardados.map((g) => g.fecha)).size, 10);
+  for (const [vista, veces] of Object.entries(esperadas)) {
+    const suyos = guardados.filter((g) => g.clave === vista).sort((a, b) => a.version - b.version);
+    assert.deepEqual(suyos.map((g) => g.version), Array.from({ length: veces }, (_, i) => i + 1));
+    assert.deepEqual(suyos.map((g) => g.fecha), suyos.map((g) => g.fecha).sort());
+  }
+});
+
+test('BigQuery: si falla después de escribir las versiones y las filas, no queda nada', soloBigQuery, async () => {
+  const { BigQuery } = require('@google-cloud/bigquery');
+  const { crearBigQuery } = require('../src/almacen/bigquery');
+  const destino = destinoDePrueba(process.env);
+  const real = new BigQuery({ projectId: destino.proyectoJobs });
+  // Rompe el último INSERT, el de guardados: cuando falla, el resto ya se escribió.
+  let roto = 0;
+  const cliente = {
+    query: (pedido) => {
+      if (!pedido.params.filas_guardados) return real.query(pedido);
+      roto += 1;
+      return real.query({ ...pedido, params: { ...pedido.params, filas_guardados: '[{"clave":"Norte","version":"no es un número"}]' } });
+    },
+  };
+  const ciclo = randomInt(10_000, 2_000_000_000);
+  const pedido = {
+    ciclo, id: randomUUID(), usuario: USUARIO, versiones: { Norte: 0 },
+    filas: { paso2_cargas: [{ vista: 'Norte', clave: 'a', valor: 1 }] },
+  };
+  await assert.rejects(crearBigQuery({ ...destino, cliente }).commit(pedido),
+    (e) => /no es un número/.test(`${e.message} ${e.cause?.message}`));
+  assert.equal(roto, 1);
+  const almacen = crearBigQuery({ ...destino, cliente: real });
+  assert.deepEqual(await almacen.versiones(ciclo), {});
+  assert.deepEqual(await almacen.leer('paso2_cargas', { ciclo }), []);
+  assert.deepEqual(await almacen.leer('guardados', { id_guardado: pedido.id }), []);
+  // Y el mismo id sigue sirviendo.
+  assert.deepEqual(await almacen.commit(pedido), { versiones: { Norte: 1 }, repetido: false });
+});
 
 // --- lo que es igual en los dos porque se controla antes de escribir ----------
 

@@ -6,10 +6,13 @@
 const {
   AUTOMATICAS, CANDADO, TABLAS,
   ErrorConfiguracion, ErrorResultadoDesconocido, ErrorVersion,
-  controlarCiclo, crearCola, definicion, errorIdAjeno, normalizarFecha, prepararCommit, prepararFiltro, versionesNuevas,
+  controlarCiclo, crearCola, definicion, errorIdAjeno, normalizarFecha, prepararCommit, prepararFiltro, versionesGuardadas,
 } = require('./interfaz');
 
-const PLAZO_MS = 120_000; // un guardado trabado no puede frenar la cola para siempre
+// Un guardado trabado no puede frenar la cola para siempre. El plazo corta el trabajo
+// en BigQuery; el límite, un poco mayor, corta la espera si la librería no contesta.
+const PLAZO_MS = 120_000;
+const LIMITE_MS = PLAZO_MS + 15_000;
 const PROYECTO = /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/;
 const DATASET = /^[A-Za-z0-9_]{1,1024}$/;
 
@@ -50,7 +53,7 @@ const PEDIDAS = `(
 function sqlCommit(donde, tablas) {
   return `DECLARE bloqueadas, previos, ajenos, duplicadas, cambiadas INT64;
 DECLARE ahora TIMESTAMP;
-DECLARE claves, estado STRING;
+DECLARE claves, guardadas, estado STRING;
 
 BEGIN TRANSACTION;
 UPDATE ${donde('vistas_version')}
@@ -58,8 +61,9 @@ SET version = version + 1, fecha = GREATEST(CURRENT_TIMESTAMP(), TIMESTAMP_ADD(f
 WHERE ciclo = ${CANDADO.ciclo} AND clave = '${CANDADO.clave}';
 SET bloqueadas = @@row_count;
 
-SET (previos, ajenos) = (
-  SELECT AS STRUCT COUNT(*), COUNTIF(usuario != @usuario OR ciclo != @ciclo)
+SET (previos, ajenos, guardadas) = (
+  SELECT AS STRUCT COUNT(*), COUNTIF(usuario != @usuario OR ciclo != @ciclo),
+    TO_JSON_STRING(ARRAY_AGG(STRUCT(clave, version)))
   FROM ${donde('guardados')} WHERE id_guardado = @id);
 SET (ahora, duplicadas, cambiadas, claves) = (
   SELECT AS STRUCT
@@ -94,7 +98,7 @@ ${tablas.map((t) => sqlInsertar(donde, t)).join('\n')}
   COMMIT TRANSACTION;
 END IF;
 
-SELECT estado, claves;`;
+SELECT estado, claves, guardadas;`;
 }
 
 // --- errores --------------------------------------------------------------------
@@ -113,25 +117,39 @@ function traducirError(error, { id, claves }) {
 }
 
 function resultado(fila, preparado) {
-  const claves = JSON.parse(fila?.claves || 'null') || []; // sin claves, el SQL devuelve 'null'
-  const lista = (filtro) => claves.filter(filtro).map((c) => c.clave);
+  const desdeJson = (texto) => JSON.parse(texto || 'null') || []; // sin filas, el SQL devuelve 'null'
+  const claves = desdeJson(fila?.claves);
+  const nombres = (filtro) => claves.filter(filtro).map((c) => c.clave);
   switch (fila?.estado) {
-    case 'ok': return { versiones: versionesNuevas(preparado), repetido: false };
-    case 'repetido': return { versiones: Object.fromEntries(claves.map((c) => [c.clave, c.version])), repetido: true };
-    case 'version': throw new ErrorVersion(lista((c) => c.version !== c.esperada));
+    case 'ok': return { versiones: versionesGuardadas(preparado.filas.guardados), repetido: false };
+    case 'repetido': return { versiones: versionesGuardadas(desdeJson(fila.guardadas)), repetido: true };
+    case 'version': throw new ErrorVersion(nombres((c) => c.version !== c.esperada));
     case 'id_ajeno': throw errorIdAjeno(preparado.id);
     case 'candado':
       throw new ErrorConfiguracion('Falta la fila CANDADO en vistas_version, o está repetida: no se puede guardar. Hay que correr sql/aplicar.py y revisar esa tabla.');
     case 'duplicada':
-      throw new ErrorConfiguracion(`Hay claves repetidas en vistas_version (${lista((c) => c.filas > 1).join(', ')}): no se puede guardar hasta corregirlas.`);
+      throw new ErrorConfiguracion(`Hay claves repetidas en vistas_version (${nombres((c) => c.filas > 1).join(', ')}): no se puede guardar hasta corregirlas.`);
     default: throw new ErrorResultadoDesconocido(preparado.id);
+  }
+}
+
+// La promesa, o un error si no termina en `ms`. No deja el reloj prendido.
+async function conLimite(promesa, ms) {
+  let reloj;
+  const corte = new Promise((_, rechazar) => {
+    reloj = setTimeout(() => rechazar(new Error(`BigQuery no contestó en ${ms / 1000} segundos`)), ms);
+  });
+  try {
+    return await Promise.race([promesa, corte]);
+  } finally {
+    clearTimeout(reloj);
   }
 }
 
 // --- almacén --------------------------------------------------------------------
 
 // `cliente` es un BigQuery de @google-cloud/bigquery; las pruebas pasan uno falso.
-function crearBigQuery({ cliente, proyectoDatos, proyectoJobs, dataset, region }) {
+function crearBigQuery({ cliente, proyectoDatos, proyectoJobs, dataset, region, limiteMs = LIMITE_MS }) {
   if (!PROYECTO.test(proyectoDatos || '') || !DATASET.test(dataset || '')) {
     throw new ErrorConfiguracion('El proyecto o el dataset de BigQuery no están bien escritos');
   }
@@ -190,12 +208,12 @@ function crearBigQuery({ cliente, proyectoDatos, proyectoJobs, dataset, region }
       return enCola(async () => {
         let filas;
         try {
-          filas = await consultar({
+          filas = await conLimite(consultar({
             query: sqlCommit(donde, Object.keys(preparado.filas)),
             params: parametros,
             types: Object.fromEntries(Object.keys(parametros).map((p) => [p, p === 'ciclo' ? 'INT64' : 'STRING'])),
             jobTimeoutMs: PLAZO_MS,
-          });
+          }), limiteMs);
         } catch (error) {
           throw traducirError(error, preparado);
         }
