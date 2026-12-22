@@ -34,6 +34,9 @@ function pagina(respuestas, { lecturas = ['leer'] } = {}) {
     if (r instanceof Error) throw r;
     return r;
   };
+  // El plazo de cada intento se anota y no corre: uno real dejaría la prueba esperando.
+  const plazos = [];
+  w.AbortSignal.timeout = (ms) => { plazos.push(ms); return `plazo ${plazos.length}`; };
   // Las esperas largas no se esperan: se anotan.
   const real = w.setTimeout.bind(w);
   w.setTimeout = (f, ms = 0) => { if (ms) esperas.push(ms); return real(f, 0); };
@@ -43,7 +46,7 @@ function pagina(respuestas, { lecturas = ['leer'] } = {}) {
       .withSuccessHandler((valor) => listo({ valor }))
       .withFailureHandler((error) => listo({ error }))[metodo](...args);
   });
-  return { w, llamar, pedidos, esperas, errores };
+  return { w, llamar, pedidos, esperas, plazos, errores };
 }
 const rato = () => new Promise((ok) => { setTimeout(ok, 40); });
 
@@ -93,8 +96,53 @@ test('si se agotan los reintentos de un guardado, no se sabe si entró', async (
   assert.match(error.message, /No sabemos si se guardó/);
   assert.match(error.message, /[Vv]olvé a guardar/);
   assert.equal(error.codigo, 'red');
+  assert.equal(error.incierto, true);
   const lectura = await llamar('leer', 1);
   assert.doesNotMatch(lectura.error.message, /guard/);
+});
+
+test('un intento cortado y después un error: avisa que el anterior pudo guardarse', async () => {
+  const otros = [
+    [json(409, { error: 'Texto claro', codigo: 'etapa' }), 'etapa'],
+    [json(500, { error: 'Texto claro', codigo: 'interno' }), 'interno'],
+    [json(403, { error: 'Texto claro', codigo: 'acceso' }), 'acceso'],
+  ];
+  for (const primero of [corte, html(504), json(503, { error: 'x', codigo: 'resultado_desconocido' })]) {
+    for (const [segundo, codigo] of otros) {
+      const { llamar, pedidos } = pagina([primero, segundo]);
+      const { error } = await llamar('guardar', 1);
+      assert.equal(pedidos.length, 2);
+      assert.match(error.message, /no sabemos si el intento anterior se guardó/i);
+      assert.match(error.message, /recargá la página/i);
+      assert.match(error.message, /Texto claro/);
+      assert.equal(error.codigo, codigo);
+      assert.equal(error.incierto, true);
+    }
+    const { error } = await pagina([primero, html(401)]).llamar('guardar', 1);
+    assert.match(error.message, /^Tu sesión venció/);
+    assert.match(error.message, /no sabemos si el intento anterior se guardó/i);
+    assert.match(error.message, /volvé a entrar.*recargá/i, 'primero entrar, después recargar');
+    assert.equal(error.codigo, 'ingreso');
+    assert.equal(error.incierto, true);
+  }
+});
+
+test('sin un intento dudoso, o si solo se leía, no dice que pudo guardarse', async () => {
+  const falla = json(500, { error: 'Texto claro', codigo: 'interno' });
+  for (const [respuestas, metodo] of [[[falla], 'guardar'], [[html(401)], 'guardar'], [[corte, falla], 'leer'], [[corte, html(401)], 'leer'], [[corte], 'leer']]) {
+    const { error } = await pagina(respuestas).llamar(metodo, 1);
+    assert.doesNotMatch(error.message, /no sabemos/i);
+    assert.equal(error.incierto, false);
+  }
+});
+
+test('cada intento tiene un plazo mayor que el guardado más lento, y al vencer reintenta igual', async () => {
+  const vencido = Object.assign(new Error('timed out'), { name: 'TimeoutError' });
+  const { llamar, pedidos, plazos } = pagina([vencido, bien('ok')]);
+  assert.equal((await llamar('guardar', 1)).valor, 'ok');
+  assert.equal(pedidos[0].cuerpo.id, pedidos[1].cuerpo.id);
+  assert.deepEqual(pedidos.map((p) => p.signal), ['plazo 1', 'plazo 2'], 'un plazo nuevo por intento');
+  assert.ok(plazos.every((ms) => ms > 165_000), '135 s del guardado más 30 s de reintentos del servidor');
 });
 
 test('401 o respuesta HTML del ingreso: withFailureHandler con "Tu sesión venció" y no se recarga la página', async () => {

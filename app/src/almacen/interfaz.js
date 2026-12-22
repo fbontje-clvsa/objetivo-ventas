@@ -52,9 +52,12 @@ class ErrorVersion extends ErrorAlmacen {
   }
 }
 
+// El servidor corta antes los pedidos de más de 10 MB y dice lo mismo.
+const TEXTO_TAMANO = `Lo que querés guardar es demasiado grande (el máximo es ${LIMITE_BYTES / 1024 / 1024} MB).`;
+
 class ErrorTamano extends ErrorAlmacen {
   constructor(bytes) {
-    super(`El guardado es demasiado grande (${(bytes / 1024 / 1024).toFixed(1)} MB, el máximo es 9 MB).`, 413, 'tamano');
+    super(TEXTO_TAMANO, 413, 'tamano');
     this.bytes = bytes;
   }
 }
@@ -377,7 +380,7 @@ function crearAlmacen(config, { reloj } = {}) {
 
 module.exports = {
   AUTOMATICAS, CANDADO, LIMITE_BYTES, TABLAS,
-  ErrorConfiguracion, ErrorDatos, ErrorResultadoDesconocido, ErrorTamano, ErrorVersion,
+  ErrorConfiguracion, ErrorDatos, ErrorResultadoDesconocido, ErrorTamano, ErrorVersion, TEXTO_TAMANO,
   claveNatural, conReintento, controlarCiclo, crearAlmacen, crearCola, definicion, errorIdAjeno, filasDeConjunto,
   normalizarFecha, prepararCommit, prepararFiltro, versionesGuardadas,
 };

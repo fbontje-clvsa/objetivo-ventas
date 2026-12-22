@@ -20,8 +20,12 @@ const jsonSeguro = (valor) => JSON.stringify(valor ?? null)
 const nombreVista = (vista) => (vista === 'GC' ? 'Grandes Clientes' : vista);
 const opcionesDe = (ctx) => [...ctx.sucursales.map((s) => s.vista), ...(ctx.gc ? ['GC'] : [])];
 
+// Con una sola opción no hay qué elegir, pero igual se dice cuál es.
 function selector(opciones, vista) {
-  if (opciones.length < 2) return '';
+  if (!opciones.length) return '';
+  if (opciones.length === 1) {
+    return `<span class="ov-una">${vista === 'GC' ? '' : 'Sucursal '}<strong>${escapar(nombreVista(vista))}</strong></span>`;
+  }
   const lista = opciones.map((o) => `<option value="${escapar(o)}"${o === vista ? ' selected' : ''}>${escapar(nombreVista(o))}</option>`);
   return `<form class="ov-suc" action="/paso2" method="get"><label for="ov-suc">Sucursal</label>
 <select id="ov-suc" name="suc" autocomplete="off">${lista.join('')}</select><button type="submit" hidden>Abrir</button></form>`;

@@ -5,11 +5,15 @@
   const datos = JSON.parse(document.getElementById('ov-datos')?.textContent || '{}');
   const lecturas = new Set(datos.lecturas || []);
   const ESPERAS = [1000, 3000, 8000]; // entre un intento y el siguiente
+  // Más que el guardado más lento del servidor: 135 s de BigQuery más 30 s de reintentos.
+  const PLAZO = 180_000;
   const REINTENTAR = [502, 503, 504];
 
-  function fallo(mensaje, codigo) {
+  // `incierto`: puede haberse guardado aunque se informe un error.
+  function fallo(mensaje, codigo, incierto = false) {
     const error = new Error(mensaje);
     error.codigo = codigo;
+    error.incierto = incierto;
     return error;
   }
 
@@ -30,6 +34,15 @@
     document.body.append(caja);
   }
 
+  // Lo que se dice si un intento anterior se cortó y este falló: el error es solo del último.
+  function dudoso(error) {
+    const duda = 'No sabemos si el intento anterior se guardó: ';
+    const recargar = 'para ver qué quedó guardado. Al recargar se pierde lo que no se haya guardado.';
+    return fallo(error.codigo === 'ingreso'
+      ? `Tu sesión venció. ${duda}volvé a entrar en otra pestaña y después recargá la página ${recargar}`
+      : `${duda}recargá la página ${recargar} El último intento falló con este aviso: ${error.message}`, error.codigo, true);
+  }
+
   // Qué pasó con un intento: {valor}, {error} o {reintentar: true}.
   async function intentar(metodo, cuerpo) {
     let r;
@@ -40,10 +53,11 @@
         redirect: 'manual', // el ingreso vencido redirige a otro sitio
         headers: { 'Content-Type': 'application/json', 'X-OV': '1', 'X-Requested-With': 'XMLHttpRequest' },
         body: cuerpo,
+        signal: AbortSignal.timeout(PLAZO),
       });
       if (/json/i.test(r.headers.get('content-type') || '')) json = await r.json();
     } catch {
-      return { reintentar: true }; // se cortó, antes o en medio de la respuesta
+      return { reintentar: true }; // se cortó o venció el plazo, antes o en medio de la respuesta
     }
     if (REINTENTAR.includes(r.status)) return { reintentar: true, texto: json && json.codigo === 'servicio' ? json.error : '' };
     if (r.type === 'opaqueredirect' || r.status === 401 || (!json && r.status < 500 && r.status !== 413 && r.status !== 429)) {
@@ -59,13 +73,15 @@
     // Se arma una sola vez: todos los intentos mandan lo mismo, con el mismo identificador,
     // y así un guardado que ya había entrado no se repite. JSON pasa undefined a null.
     const cuerpo = JSON.stringify({ args, id: crypto.randomUUID() });
+    const guarda = !lecturas.has(metodo);
     for (let vuelta = 0; ; vuelta += 1) {
       const salida = await intentar(metodo, cuerpo);
-      if (!salida.reintentar) return salida;
+      // Todo intento que se repite pudo haber entrado.
+      if (!salida.reintentar) return salida.error && guarda && vuelta > 0 ? { error: dudoso(salida.error) } : salida;
       if (vuelta >= ESPERAS.length) {
-        return { error: fallo(lecturas.has(metodo)
-          ? salida.texto || 'No pudimos comunicarnos con el servidor. Revisá la conexión y probá de nuevo.'
-          : 'No pudimos comunicarnos con el servidor. No sabemos si se guardó: revisá la conexión y volvé a guardar.', 'red') };
+        return { error: fallo(guarda
+          ? 'No pudimos comunicarnos con el servidor. No sabemos si se guardó: revisá la conexión y volvé a guardar.'
+          : salida.texto || 'No pudimos comunicarnos con el servidor. Revisá la conexión y probá de nuevo.', 'red', guarda) };
       }
       await new Promise((listo) => { setTimeout(listo, ESPERAS[vuelta]); });
     }

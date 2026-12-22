@@ -2,7 +2,7 @@
 const { randomBytes } = require('node:crypto');
 const { ErrorAcceso } = require('./accesos');
 const { ErrorIngreso, ErrorServicio } = require('./identidad');
-const { ErrorVersion, ErrorTamano, ErrorResultadoDesconocido } = require('./almacen/interfaz');
+const { ErrorVersion, ErrorTamano, ErrorResultadoDesconocido, TEXTO_TAMANO } = require('./almacen/interfaz');
 
 class ErrorApp extends Error {
   constructor(mensaje, status, codigo, opciones) {
@@ -42,7 +42,7 @@ function respuestaDeError(error) {
   }
   // Los que arma Express al leer el pedido. Su mensaje puede repetir lo que se mandó.
   if (error?.type === 'entity.too.large') {
-    return { status: 413, codigo: 'tamano', error: 'Lo que querés guardar es demasiado grande (el máximo es 10 MB).' };
+    return { status: 413, codigo: 'tamano', error: TEXTO_TAMANO };
   }
   if (error?.expose === true || error instanceof URIError) {
     return { status: 400, codigo: 'pedido', error: 'El pedido llegó mal armado. Recargá la página y probá de nuevo.' };

@@ -516,3 +516,54 @@ test('una sucursal escrita de dos formas aparece una sola vez', async (t) => {
   const { pedir } = await levantar(t, { servicios: { sucursales: async () => ['Río Cuarto', 'Rio Cuarto', 'Salta'] } });
   assert.deepEqual(datosDe(await (await pedir('/paso2', 'caro')).text()).opciones, ['Río Cuarto', 'Salta', 'GC']);
 });
+
+test('si el servicio de etapa contesta vacío, la etapa es 1', async (t) => {
+  for (const vacia of [null, undefined, '']) {
+    const { llamar } = await levantar(t, {
+      servicios: { etapa: async () => vacia },
+      metodos: (definir) => definir('guardar', { ambito: 'sucursal', permiso: 'cargar', etapas: ['1'], vistaDe: vistaPrimera }, eco),
+    });
+    const r = await llamar('ana', 'guardar', ['Rosario']);
+    assert.equal(r.status, 200, String(vacia));
+    assert.equal(r.resultado.ctx.etapaReal, '1');
+  }
+});
+
+test('si falla la lista de sucursales pedida por un método: 503', async (t) => {
+  const { llamar } = await levantar(t, {
+    servicios: { sucursales: async () => { throw new Error('secreto interno'); } },
+    // fede no tiene sucursales: la lista la pide solo el método
+    metodos: (definir, deps) => definir('lista', { ambito: 'paso1', permiso: 'ver' }, () => deps.sucursales()),
+  });
+  const r = await llamar('fede', 'lista');
+  assert.equal(r.status, 503);
+  assert.equal(r.codigo, 'servicio');
+  assert.doesNotMatch(r.error, /secreto/);
+});
+
+test('el límite de tamaño se dice igual lo corte quien lo corte', async (t) => {
+  const { llamar } = await levantar(t, {
+    metodos: (definir) => definir('leer', { ambito: 'paso1', permiso: 'ver' }, async () => { throw new ErrorTamano(9.5e6); }),
+  });
+  const almacen = await llamar('fede', 'leer');
+  const cuerpo = await llamar('fede', 'leer', ['x'.repeat(10 * 1024 * 1024)]);
+  assert.deepEqual([almacen.status, cuerpo.status], [413, 413]);
+  assert.equal(almacen.error, cuerpo.error);
+});
+
+test('con una sola opción, el menú dice cuál es', async (t) => {
+  const { pedir } = await levantar(t);
+  const encabezado = async (ruta, quien, p = pedir) => /<header[\s\S]*?<\/header>/.exec(await (await p(ruta, quien)).text())[0];
+  const ana = await encabezado('/paso2', 'ana');
+  assert.match(ana, /Sucursal <strong>Rosario<\/strong>/);
+  assert.doesNotMatch(ana, /<select/);
+  const dani = await encabezado('/paso2', 'dani');
+  assert.match(dani, /<strong>Grandes Clientes<\/strong>/);
+  assert.doesNotMatch(dani, /Sucursal/);
+  assert.doesNotMatch(await encabezado('/', 'ana'), /Rosario/, 'solo en Paso 2');
+  assert.doesNotMatch(await encabezado('/paso2', 'gabi'), /Sucursal/, 'todavía no hay ninguna');
+  assert.doesNotMatch(await encabezado('/paso2', 'beto'), /<strong>Salta/, 'con varias está el selector');
+
+  const otro = await levantar(t, { servicios: { sucursales: async () => ['<b>Sur'] }, accesos: [acceso('ana', 'sucursal', 'ver', '*')] });
+  assert.match(await encabezado('/paso2', 'ana', otro.pedir), /<strong>&lt;b&gt;Sur<\/strong>/);
+});

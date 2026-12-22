@@ -11,6 +11,8 @@ body { margin: 0; }
 .ov-suc select { height: 32px; min-width: 130px; max-width: 220px; padding: 0 8px; border: 1px solid #b9c4da; border-radius: 4px; background: #fff; color: inherit; font: inherit; }
 .ov-suc button { height: 32px; padding: 0 12px; border: 1px solid #123c8c; border-radius: 4px; background: #123c8c; color: #fff; font: inherit; cursor: pointer; }
 .ov-suc button[hidden] { display: none; }
+/* Sucursal fija, de quien tiene una sola. */
+.ov-una { padding: 5px 0; overflow-wrap: anywhere; }
 .ov-quien { margin-left: auto; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #5b6472; font-size: 12.5px; padding: 5px 0; }
 .ov-menu a:focus-visible, .ov-suc select:focus-visible, .ov-suc button:focus-visible, .ov-sesion a:focus-visible, .ov-enlace a:focus-visible { outline: 2px solid #123c8c; outline-offset: -2px; }
 #ov-contenido:focus { outline: none; }
@@ -29,6 +31,7 @@ body { margin: 0; }
   .ov-menu { padding: 0 12px; gap: 0 12px; }
   .ov-menu nav { order: 3; width: 100%; }
   .ov-menu nav a { padding: 11px 10px 9px; }
+  .ov-una { order: 4; width: 100%; padding: 8px 0; }
   .ov-suc { order: 4; width: 100%; padding: 8px 0; }
   .ov-suc select { flex: 1; max-width: none; height: 40px; font-size: 16px; }
   .ov-suc button { height: 40px; }

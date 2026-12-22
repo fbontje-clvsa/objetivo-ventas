@@ -66,11 +66,12 @@ function crearServidor({ config, almacen: original, identidad, servicios = {}, r
   const anotar = registrar || ((dato) => console.error(JSON.stringify(dato)));
   const almacen = almacenSeguro(original);
   const { ciclo } = config;
-  const leerSucursales = servicios.sucursales || (async () => []);
-  const leerEtapa = servicios.etapa || (async () => (await almacen.leer('proceso_estado', { ciclo }))[0]?.etapa ?? '1');
+  const leerSucursales = () => sinCaidas(servicios.sucursales || (async () => []));
+  const leerEtapa = servicios.etapa || (async () => (await almacen.leer('proceso_estado', { ciclo }))[0]?.etapa);
 
   const accesos = conCache(() => sinCaidas(() => almacen.leer('accesos', { ciclo })), { dura: ACCESOS_MS, ahora: reloj });
-  const etapa = conCache(() => sinCaidas(leerEtapa), { dura: ETAPA_MS, ahora: reloj });
+  // Sin nada guardado todavía, el proceso está en la etapa 1.
+  const etapa = conCache(async () => (await sinCaidas(leerEtapa)) || '1', { dura: ETAPA_MS, ahora: reloj });
 
   const registro = crearRegistro();
   const deps = {
@@ -88,7 +89,7 @@ function crearServidor({ config, almacen: original, identidad, servicios = {}, r
     const conSucursales = ctx.sucursales.length > 0;
     const vistas = new Map();
     if (conSucursales) {
-      for (const vista of await sinCaidas(leerSucursales)) {
+      for (const vista of await leerSucursales()) {
         const permiso = permisoPara(ctx, 'sucursal', vista);
         if (permiso && !vistas.has(vistaDe(vista))) vistas.set(vistaDe(vista), { vista, permiso });
       }
