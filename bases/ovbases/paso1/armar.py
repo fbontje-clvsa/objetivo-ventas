@@ -9,6 +9,7 @@ Avisos, por tipo:
   pm_excel_sin_rubro, pm_excel_mes_ausente, pm_excel_id_repetido
   activo_sin_margen, activo_sin_ratio, margen_sin_rubro
   sin_jerarquia            venta sin línea en BigQuery: queda fuera del objetivo
+  mes_abierto_afuera       el mes abierto tiene proyección y no se incluyó (uno por mercado)
   cierre_distinto          los datos sugieren otro mes de cierre
 """
 
@@ -39,10 +40,11 @@ MESES = ("ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "
 
 
 def armar_paso1(ext: dict[str, pd.DataFrame], refs: dict[str, pd.DataFrame], ciclo: Ciclo,
-                generado: str | None = None) -> dict[str, pd.DataFrame]:
+                generado: str | None = None, *, incluir_mes_abierto: bool = False) -> dict[str, pd.DataFrame]:
     """Las tablas de PARTES. De `refs` usa dic_rubros, equivalencias y pm_excel; pueden faltar.
 
     El mercado externo sale de las filas de canal 50 de ventas y metas, no de ext["me"].
+    `incluir_mes_abierto` vale para los dos mercados: ver metricas._kilos.
     """
     avisos = Avisos()
     equiv = Equivalencias.leer(refs.get("equivalencias"))
@@ -72,9 +74,9 @@ def armar_paso1(ext: dict[str, pd.DataFrame], refs: dict[str, pd.DataFrame], cic
         """Lo que no es fila va al rubro que vende con el mismo nombre, si hay uno solo."""
         return aplicar(df, {**emparejar(claves_de(df) - filas, actuales), **mapa}.get)
 
-    filas = claves_de(tabla_rubro(ventas, pm, margen, ciclo))        # el margen no suma filas
+    filas = claves_de(tabla_rubro(ventas, pm, margen, ciclo, incluir_mes_abierto))        # el margen no suma filas
     margen = ubicar(margen, filas)
-    tabla = identificar(tabla_rubro(ventas, pm, margen, ciclo), dic, ids)
+    tabla = identificar(tabla_rubro(ventas, pm, margen, ciclo, incluir_mes_abierto), dic, ids)
     tabla["linea_larga"] = tabla["linea"].map(nombre_linea)
     tabla = _con_clave(ordenar(tabla, dic))
 
@@ -82,18 +84,22 @@ def armar_paso1(ext: dict[str, pd.DataFrame], refs: dict[str, pd.DataFrame], cic
     ventas_me, pm_me = ubicar(mercado_externo(todas), filas), ubicar(mercado_externo(metas), filas)
     if "ME" in excel:
         pm_me = reemplazar_pm(pm_me, excel["ME"], _rubros(dic, ids, tabla, ventas_me), del_dic, ciclo, "ME", avisos)
-    me = tabla_externo(ventas_me, pm_me, ciclo)
+    me = tabla_externo(ventas_me, pm_me, ciclo, incluir_mes_abierto)
     me["linea_larga"] = me["linea"].map(nombre_linea)
     me = _con_clave(me).sort_values("clave")
 
     _avisar_rubros(tabla, dic, actuales, margen, avisos)
-    _avisar_ventas(ext["ventas"], ventas, ciclo, avisos)
+    if not incluir_mes_abierto:
+        _avisar_mes_abierto(ventas, "interno", ciclo, avisos)
+        _avisar_mes_abierto(ventas_me, "externo", ciclo, avisos)
+    abierto = mes_proyectado(ventas, ciclo) if incluir_mes_abierto else None
+    _avisar_ventas(ext["ventas"], ventas, ciclo, abierto, avisos)
     return {
         "datos": tabla[COLS_DATOS],
         "serie": _con_clave(serie_mensual(ventas, pm, ciclo))[COLS_SERIE],
         "margen": _con_clave(margen_rubro_mes(margen))[COLS_MARGEN],
         "anual": _con_clave(anual_rubro(ventas, ciclo))[COLS_ANUAL],
-        "listas": _listas(ext, ciclo, meses_margen(margen), mes_proyectado(ventas, ciclo), generado or ahora()),
+        "listas": _listas(ext, ciclo, meses_margen(margen), incluir_mes_abierto, abierto, generado or ahora()),
         "me": me[COLS_ME].reset_index(drop=True),
         "avisos": avisos.tabla(),
     }
@@ -156,14 +162,22 @@ def _avisar_rubros(tabla: pd.DataFrame, dic: Diccionario, actuales: set, margen:
         avisos.agregar("margen_sin_rubro", k, "Tiene margen y no es fila: no vendió ni tiene PM", kg)
 
 
-def _avisar_ventas(original: pd.DataFrame, ventas: pd.DataFrame, ciclo: Ciclo, avisos: Avisos):
+def _avisar_mes_abierto(ventas: pd.DataFrame, mercado: str, ciclo: Ciclo, avisos: Avisos):
+    abierto = mes_proyectado(ventas, ciclo)
+    if abierto:
+        kg = ventas.loc[ventas["periodo"] == abierto, ["kilos", "kilos_proy"]].sum().sum()
+        avisos.agregar("mes_abierto_afuera", abierto, f"Mercado {mercado}: el mes abierto no entra en el estimado, "
+                       "va su PM. Los kilos son su venta real + proyectada", kg)
+
+
+def _avisar_ventas(original: pd.DataFrame, ventas: pd.DataFrame, ciclo: Ciclo, abierto: str | None, avisos: Avisos):
     v = mercado_interno(original)
     sin = v.loc[(v["linea"] == "SIN JERARQUIA") & (v["periodo"].str[:4] == str(ciclo.anio_est)), "kilos"].sum()
     if sin:
         avisos.agregar("sin_jerarquia", "SIN JERARQUIA", "Venta del año en curso sin línea: queda afuera", sin)
     sugerido = periodo_cierre(ventas)
     if sugerido != ciclo.per_cierre:
-        hasta = mes_proyectado(ventas, ciclo) or ciclo.per_cierre
+        hasta = abierto or ciclo.per_cierre
         afuera = ventas.loc[(ventas["periodo"] > hasta) & (ventas["periodo"] <= f"{ciclo.anio_est}12"), "kilos"].sum()
         avisos.agregar("cierre_distinto", ciclo.per_cierre,
                        f"Los datos sugieren cerrar en {sugerido}. Los kilos son venta posterior que no entra", afuera)
@@ -188,7 +202,7 @@ def _texto_estimado(ciclo: Ciclo, abierto: str | None) -> str:
     return " + ".join(partes)
 
 
-def _listas(ext, ciclo: Ciclo, mn: tuple[str, str], abierto: str | None, generado: str) -> pd.DataFrame:
+def _listas(ext, ciclo: Ciclo, mn: tuple[str, str], incluir: bool, abierto: str | None, generado: str) -> pd.DataFrame:
     """Todo texto. Las `bases` son identificadores; lo que se muestra va en las que terminan en _texto."""
     def corto(p):
         return f"{_mes(p)} {p[:4]}"
@@ -197,6 +211,7 @@ def _listas(ext, ciclo: Ciclo, mn: tuple[str, str], abierto: str | None, generad
     return pd.DataFrame([
         ("ciclo", str(ciclo.anio)),
         ("per_cierre", ciclo.per_cierre),
+        ("incluir_mes_abierto", "si" if incluir else "no"),
         ("mes_abierto", abierto or ""),
         ("mes_mn_ini", mn[0]),
         ("mes_mn_fin", mn[1]),

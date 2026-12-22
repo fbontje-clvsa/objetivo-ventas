@@ -14,7 +14,7 @@ A = (L, S, "A")
 
 @pytest.fixture
 def t(ventas_min, metas_min, margen_min, ciclo):
-    return tabla_rubro(mercado_interno(ventas_min), metas_min, margen_min, ciclo).set_index("rubro")
+    return tabla_rubro(mercado_interno(ventas_min), metas_min, margen_min, ciclo, incluir_mes_abierto=True).set_index("rubro")
 
 
 def test_cierre_que_sugieren_los_datos(ventas_min):
@@ -26,7 +26,7 @@ def test_cierre_que_sugieren_los_datos(ventas_min):
 def test_pm_es_los_proximos_12_meses(ventas_min, margen_min, ciclo):
     m = metas([("202601", A, "10", 1000), ("202610", A, "10", 10), ("202612", A, "10", 20), ("202709", A, "10", 7),
                ("202710", A, "10", 500)])
-    t = tabla_rubro(mercado_interno(ventas_min), m, margen_min, ciclo).set_index("rubro")
+    t = tabla_rubro(mercado_interno(ventas_min), m, margen_min, ciclo, incluir_mes_abierto=True).set_index("rubro")
     assert t.loc["A", "pm_2026"] == 37 and t.loc["A", "pm_2026_resto"] == 20      # octubre abierto: resto = nov-dic
 
 
@@ -43,6 +43,12 @@ def test_estimado_con_mes_abierto(t):
     assert t.loc["A", "real_2026_ytd"] == 9 * 2000 + 150                # octubre: 100 + 50 proyectados
     assert t.loc["A", "pm_2026_resto"] == 3000 and t.loc["A", "est_2026"] == 21150
     assert t.loc["A", "pm_2026"] == 18000 and t.loc["A", "pm_2027_parcial"] == 13500
+
+
+def test_estimado_sin_mes_abierto(ventas_min, metas_min, margen_min, ciclo):
+    f = tabla_rubro(mercado_interno(ventas_min), metas_min, margen_min, ciclo).set_index("rubro").loc["A"]
+    assert (f.real_2026_ytd, f.pm_2026_resto, f.est_2026) == (18000, 4500, 22500)      # real a septiembre + PM oct-dic
+    assert (f.pm_2026, f.v12m) == (18000, 3 * 1004 + 9 * 2000)                         # no dependen de la opción
 
 
 def test_historia_y_12m(t):
@@ -95,7 +101,8 @@ def test_ratios(ventas_min, t, ciclo):
 def test_externo(ventas_min, ciclo):
     v = pd.concat([ventas_min, ventas([("201801", A, "50", 5, 0), ("202512", A, "50", 40, 0), ("202610", A, "50", 0, 1),
                                        ("202601", (L, S, "NADA"), "50", 0, 0)])], ignore_index=True)
-    e = tabla_externo(mercado_externo(v), metas([("202610", A, "50", 7), ("202611", A, "50", 3), ("202701", A, "50", 2)]), ciclo)
+    e = tabla_externo(mercado_externo(v), metas([("202610", A, "50", 7), ("202611", A, "50", 3), ("202701", A, "50", 2)]), ciclo,
+                      incluir_mes_abierto=True)
     assert e.rubro.tolist() == ["A"]
     f = e.iloc[0]
     assert (f.v2018, f.v2025, f.real_2026_ytd, f.pm_2026_resto, f.est_2026, f.pm_2026, f.v12m) == (5, 40, 1000, 3, 1003, 12, 40)
@@ -122,5 +129,5 @@ def test_sin_meses_cerrados_todo_es_pm():
 def test_anio_completo_no_suma_el_enero_siguiente():
     v = ventas([(p, A, "10", 100, 0) for p in meses(2027)] + [("202801", A, "10", 30, 70)])
     m = metas([(p, A, "10", 7) for p in meses(2027) + meses(2028)])
-    f = tabla_rubro(v, m, margenes([]), Ciclo(2028, "202712")).iloc[0]
+    f = tabla_rubro(v, m, margenes([]), Ciclo(2028, "202712"), incluir_mes_abierto=True).iloc[0]
     assert f.est_2026 == 1200 and f.pm_2026_resto == 0 and f.pm_2026 == 84

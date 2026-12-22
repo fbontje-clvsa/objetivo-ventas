@@ -47,7 +47,7 @@ def avisos(t, tipo):
 
 
 def test_columnas(ext_min, ciclo):
-    t = armar_paso1(ext_min, {}, ciclo)
+    t = armar_paso1(ext_min, {}, ciclo, incluir_mes_abierto=True)
     assert {n: list(d.columns) for n, d in t.items()} == {
         "datos": COLS_DATOS, "serie": COLS_SERIE, "margen": COLS_MARGEN, "anual": COLS_ANUAL, "listas": COLS_LISTAS,
         "me": COLS_ME, "avisos": COLS_AVISOS}
@@ -212,10 +212,11 @@ def test_venta_sin_jerarquia_se_avisa():
 
 def test_listas(ext_min):
     ext_min["ventas"].attrs["fecha_extraccion"] = "2026-10-06T15:30:00"
-    l = armar_paso1(ext_min, {}, Ciclo(2027, "202609"), generado="2026-10-06T16:00:00")["listas"]
+    l = armar_paso1(ext_min, {}, Ciclo(2027, "202609"), generado="2026-10-06T16:00:00",
+                    incluir_mes_abierto=True)["listas"]
     v = dict(l.values)
     assert all(isinstance(x, str) for x in l.valor)
-    assert v["ciclo"] == "2027" and v["per_cierre"] == "202609" and v["mes_abierto"] == "202610"
+    assert v["incluir_mes_abierto"] == "si" and v["ciclo"] == "2027" and v["per_cierre"] == "202609" and v["mes_abierto"] == "202610"
     assert v["mes_mn_ini"] == "202606" and v["mes_mn_fin"] == "202609"
     assert v["fecha_ventas"] == "2026-10-06T15:30:00" and v["fecha_metas"] == "" and v["generado"] == "2026-10-06T16:00:00"
     assert v["bases"] == v["bases_texto"] == "2026 estimado|PM 2026|Venta 2025" and v["modos"] == "%|kg"
@@ -232,6 +233,42 @@ def test_textos_del_ciclo_2028(cierre, texto):
     assert v["bases_texto"] == "2027 estimado|PM 2027|Venta 2026"
 
 
+def test_mes_abierto_afuera_o_adentro():
+    """Por defecto: real hasta el cierre + PM de los meses que siguen, igual en interno y externo."""
+    m = [(p, UNO, c, kg) for p in ("202711", "202712") for c, kg in (("10", 7), ("50", 2))]
+    v = [("202710", UNO, "10", 100, 0), ("202711", UNO, "10", 30, 40), ("202710", UNO, "50", 10, 0), ("202711", UNO, "50", 3, 4)]
+    cols = ["real_2026_ytd", "pm_2026_resto", "est_2026", "pm_2026"]
+
+    def armar(**opcion):
+        t = armar_paso1(ext(v, m), {}, C28, **opcion)
+        return t, t["datos"][cols].values.tolist(), t["me"][cols].values.tolist(), dict(t["listas"].values)
+
+    t, mi, me, listas = armar()
+    assert mi == [[100, 14, 114, 14]] and me == [[10, 4, 14, 4]]
+    assert listas["incluir_mes_abierto"] == "no" and listas["mes_abierto"] == ""
+    assert listas["est_texto"] == "Real ene–oct + PM nov–dic"
+    a = avisos(t, "mes_abierto_afuera")
+    assert a[["clave", "kg"]].values.tolist() == [["202711", 70], ["202711", 7]]
+    assert "interno" in a.detalle.iloc[0] and "externo" in a.detalle.iloc[1]
+
+    t, mi, me, listas = armar(incluir_mes_abierto=True)
+    assert mi == [[170, 7, 177, 14]] and me == [[17, 2, 19, 4]]
+    assert listas["incluir_mes_abierto"] == "si" and listas["mes_abierto"] == "202711"
+    assert avisos(t, "mes_abierto_afuera").empty
+
+
+def test_rubro_que_recien_vende_en_el_mes_abierto_sigue_siendo_fila():
+    t = armar_paso1(ext([("202710", UNO, "10", 100, 0), ("202711", DOS, "10", 30, 40)]), {}, C28)
+    assert datos(t).loc[k(DOS), ["est_2026", "estado"]].tolist() == [0, "disc"]
+    assert avisos(t, "mes_abierto_afuera").kg.tolist() == [70]
+
+
+def test_sin_proyeccion_no_hay_aviso_de_mes_abierto():
+    for opcion in (True, False):
+        t = armar_paso1(ext(), {}, C28, incluir_mes_abierto=opcion)
+        assert avisos(t, "mes_abierto_afuera").empty and dict(t["listas"].values)["mes_abierto"] == ""
+
+
 def test_partes(ext_min, ciclo):
     ext_min["ventas"]["linea"] = "TÉS"
     t = armar_paso1(ext_min, {}, ciclo, generado="x")
@@ -242,7 +279,7 @@ def test_partes(ext_min, ciclo):
         raise AssertionError(x)
     filas = {n: json.loads(j, parse_constant=no) for n, j in p.items()}
     a = next(f for f in filas["datos"] if f["clave"] == "TÉS|TES COMUNES|A")
-    assert list(a) == COLS_DATOS and a["est_2026"] == 18150 and a["id_rubro"] is None and a["orden"] == 3
+    assert list(a) == COLS_DATOS and a["est_2026"] == 18000 and a["id_rubro"] is None and a["orden"] == 3
     assert "TÉS" in p["datos"] and filas["anual"][0]["anio"] == 2021 and {type(f["periodo"]) for f in filas["serie"]} == {str}
 
 
