@@ -3,6 +3,7 @@ const { cargarConfig } = require('./config');
 const { crearAlmacen } = require('./almacen/interfaz');
 const { crearIdentidad } = require('./identidad');
 const { crearServidor } = require('./servidor');
+const METODOS = require('./metodos');
 
 // En modo local entra cualquiera que llegue al puerto: se atiende solo a esta computadora.
 function escuchar(app, config) {
@@ -16,7 +17,8 @@ function escuchar(app, config) {
 async function iniciar(env, { servicios, almacen } = {}) {
   const config = cargarConfig(env);
   const app = crearServidor({
-    config, almacen: almacen || crearAlmacen(config), identidad: crearIdentidad(config), servicios,
+    config, almacen: almacen || crearAlmacen(config), identidad: crearIdentidad(config),
+    servicios: { metodos: METODOS, ...servicios },
   });
   const servidor = await escuchar(app, config);
   return { config, servidor };

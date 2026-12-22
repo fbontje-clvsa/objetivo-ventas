@@ -24,6 +24,11 @@ class ErrorEtapa extends ErrorApp {
   }
 }
 
+// Las bases no están, o no se pueden usar. Lo resuelve quien administra, no quien carga.
+class ErrorBases extends ErrorApp {
+  constructor(mensaje) { super(mensaje, 409, 'bases'); }
+}
+
 // Falló BigQuery: no es falta de acceso ni culpa de quien entra.
 class ErrorNoDisponible extends ErrorApp {
   constructor(causa) {
@@ -32,7 +37,7 @@ class ErrorNoDisponible extends ErrorApp {
 }
 
 const PARA_LA_PERSONA = [
-  ErrorIngreso, ErrorServicio, ErrorAcceso, ErrorTamano, ErrorResultadoDesconocido, ErrorPedido, ErrorEtapa, ErrorNoDisponible,
+  ErrorIngreso, ErrorServicio, ErrorAcceso, ErrorTamano, ErrorResultadoDesconocido, ErrorPedido, ErrorEtapa, ErrorBases, ErrorNoDisponible,
 ];
 
 function respuestaDeError(error) {
@@ -67,4 +72,4 @@ function paraRegistro(error) {
   return datos;
 }
 
-module.exports = { ErrorPedido, ErrorEtapa, ErrorNoDisponible, respuestaDeError, paraRegistro };
+module.exports = { ErrorPedido, ErrorEtapa, ErrorBases, ErrorNoDisponible, respuestaDeError, paraRegistro };
