@@ -281,6 +281,65 @@ def test_equivalencia_hacia_una_linea_excluida_sale_del_objetivo_y_se_avisa():
     assert set(a.clave) == {k(DOS)} and sorted(a.kg) == [3, 7, 30] and "VARIOS|VAJILLA|RUBRO DOS" in a.detalle.iloc[0]
 
 
+def equivalencias_avisadas(t):
+    a = t["avisos"][t["avisos"].tipo.str.startswith("equivalencia")]
+    return [(f.tipo, f.clave, f.detalle.split(":")[0], f.kg) for f in a.itertuples()]
+
+
+def test_prefijo_de_linea_que_cae_en_una_sublinea_excluida():
+    e = ext([("202705", UNO, "10", 10, 0), ("202705", ("LX", "VAJILLA", "T"), "10", 777, 0), ("202705", ("LX", "VAJILLA", "T"), "50", 8, 0)],
+            [("202711", ("LX", "VAJILLA", "T"), "10", 55)])
+    t = armar_paso1(e, {"equivalencias": equiv(("prefijo", "LX", "VARIOS"))}, C28)
+    assert t["datos"].clave.tolist() == [k(UNO)] and t["me"].empty
+    assert sorted(equivalencias_avisadas(t)) == [
+        ("equivalencia_a_excluida", "LX", "PM interno de 2027", 55),
+        ("equivalencia_a_excluida", "LX", "Venta externa de 2027", 8),
+        ("equivalencia_a_excluida", "LX", "Venta interna de 2027", 777)]
+    assert "VARIOS|VAJILLA|T" in avisos(t, "equivalencia_a_excluida").detalle.iloc[0]
+
+
+def test_prefijo_que_cae_solo_en_parte_en_una_excluida():
+    e = ext([("202705", ("LX", "OTRA", "Z"), "10", 10, 0), ("202705", ("LX", "VAJILLA", "T"), "10", 777, 0)])
+    t = armar_paso1(e, {"equivalencias": equiv(("prefijo", "LX", "VARIOS"))}, C28)
+    assert datos(t).est_2026.to_dict() == {"VARIOS|OTRA|Z": 10}
+    assert sorted(equivalencias_avisadas(t)) == [                      # la línea nueva tampoco se conoce, y eso también es cierto
+        ("equivalencia_a_excluida", "LX", "Venta interna de 2027", 777),
+        ("equivalencia_sin_destino", "VARIOS", "LX pasa a una clave que no está en los datos ni en el diccionario", 0)]
+
+
+def test_cadena_que_termina_en_una_excluida_se_carga_a_la_ultima_regla():
+    e = ext([("202705", UNO, "10", 10, 0), ("202705", ("L", "A", "R"), "10", 777, 0)], [("202711", ("L", "A", "R"), "50", 55)])
+    refs = {"equivalencias": equiv(("prefijo", "L|A", "L|B"), ("rubro", "L|B|R", "VARIOS|VAJILLA|R"))}
+    t = armar_paso1(e, refs, C28)
+    assert t["datos"].clave.tolist() == [k(UNO)] and t["me"].empty
+    assert sorted(equivalencias_avisadas(t)) == [
+        ("equivalencia_a_excluida", "L|B|R", "PM externo de 2027", 55),
+        ("equivalencia_a_excluida", "L|B|R", "Venta interna de 2027", 777)]
+
+
+def test_regla_que_solo_se_usa_dentro_de_una_cadena_no_figura_sin_uso():
+    e = ext([("202705", ("L", "A", "R"), "10", 7, 0), ("202705", ("L", "C", "R"), "10", 3, 0)])
+    t = armar_paso1(e, {"equivalencias": equiv(("prefijo", "L|A", "L|B"), ("prefijo", "L|B", "L|C"))}, C28)
+    assert datos(t).est_2026.to_dict() == {"L|C|R": 10} and equivalencias_avisadas(t) == []
+
+
+def test_prefijo_de_linea_con_una_sublinea_excluida_en_el_origen():
+    e = ext([("202705", ("VARIOS", "OTRA", "Z"), "10", 10, 0), ("202705", ("VARIOS", "VAJILLA", "T"), "10", 6, 0), ("202705", ("LX", "S", "R"), "10", 1, 0)])
+    t = armar_paso1(e, {"equivalencias": equiv(("prefijo", "VARIOS", "LX"))}, C28)
+    assert datos(t).est_2026.to_dict() == {"LX|OTRA|Z": 10, "LX|S|R": 1}
+    assert equivalencias_avisadas(t) == [("equivalencia_excluida", "VARIOS", "Venta interna de 2027", 6)]
+
+
+def test_lo_proyectado_en_meses_cerrados_se_avisa_y_no_suma():
+    v = [("202709", UNO, "10", 100, 4), ("202710", UNO, "10", 100, 5), ("202710", UNO, "50", 10, 7), ("202711", UNO, "10", 1, 2)]
+    t = armar_paso1(ext(v), {}, C28, incluir_mes_abierto=True)
+    a = avisos(t, "proyeccion_cerrada")
+    assert [(f.clave, f.detalle.split(":")[0], f.kg) for f in a.itertuples()] == [
+        ("202710", "Venta interna", 9), ("202710", "Venta externa", 7)]
+    assert "202709, 202710" in a.detalle.iloc[0]
+    assert t["datos"].real_2026_ytd.tolist() == [203] and t["me"].real_2026_ytd.tolist() == [10]
+
+
 # --- PM de Excel con ID compartidos o renombrados ---
 
 @pytest.mark.parametrize("nombre", ["RUBRO DOS", "OTRO"])
@@ -330,39 +389,49 @@ def test_no_se_pierden_kilos(incluir, con_excel):
     """extracción = filas + avisos + perímetro, por mercado, en venta y PM."""
     gemelo, viejo, lanza = ("LINEA A", "OTRA", "RUBRO-UNO"), ("LINEA B", "S", "VIEJO"), ("LINEA B", "S", "LANZA")
     vajilla, a_vajilla, solo_me = ("VARIOS", "VAJILLA", "TAZA"), ("LINEA B", "S", "SE VA"), ("LINEA B", "S", "EXPO")
-    todos = [UNO, DOS, gemelo, viejo, lanza, vajilla, a_vajilla, solo_me, SIN]
+    se_apaga = ("LINEA B", "S", "SE APAGA")                     # vende hasta el cierre y nada en el mes abierto
+    por_prefijo, en_cadena = ("LINEA C", "VIEJA", "P"), ("LINEA C", "ANTES", "Q")
+    lx_adentro, lx_afuera, ly_afuera = ("LX", "OTRA", "Z"), ("LX", "VAJILLA", "T"), ("LY", "A", "R")
+    todos = [UNO, DOS, gemelo, viejo, lanza, vajilla, a_vajilla, solo_me, SIN, se_apaga, por_prefijo, en_cadena,
+             lx_adentro, lx_afuera, ly_afuera]
     filas_v, filas_m, n = [], [], 0
     for c in ("10", "50"):
         for p in [*meses(2019)[:2], "202205", *meses(2026, 10), *meses(2027, 1, 12)]:
             for r in todos:
-                if r == lanza or (r == solo_me and c == "10") or (r in (gemelo, viejo) and p >= "202701"):
+                if r == lanza or (r == solo_me and c == "10") or (r in (gemelo, viejo) and p >= "202701") or (
+                        r == se_apaga and p > C28.per_cierre):
                     continue
                 n += 1
-                filas_v.append((p, r, c, 1000 + n, 7 * n % 50 if p == "202711" else 0))
+                filas_v.append((p, r, c, 1000 + n, 7 * n % 50 if p in ("202709", "202711") else 0))
         for p in meses(2027) + meses(2028):
             for r in todos:
                 n += 1
                 filas_m.append((p, r, c, 100 + n))
     e = ext(filas_v, filas_m)
     e["ventas"]["id_rubro"] = pd.array([1 if f[1] in (UNO, viejo) else None for f in filas_v], dtype="Int64")
-    refs = {"dic_rubros": DIC, "equivalencias": equiv(("rubro", k(viejo), k(DOS)), ("rubro", k(a_vajilla), k(vajilla)))}
+    refs = {"dic_rubros": DIC, "equivalencias": equiv(
+        ("rubro", k(viejo), k(DOS)), ("rubro", k(a_vajilla), k(vajilla)), ("prefijo", "LINEA C|VIEJA", "LINEA C|NUEVA"),
+        ("prefijo", "LINEA C|ANTES", "LINEA C|VIEJA"), ("prefijo", "LX", "VARIOS"),
+        ("prefijo", "LY|A", "LY|B"), ("rubro", "LY|B|R", "VARIOS|VAJILLA|R"))}
     if con_excel:
         refs["pm_excel"] = pm(*((c, i, nom, p, 10 * i + j) for c in ("MI", "ME") for j, p in enumerate(C28.meses_pm[:9])
                                 for i, nom in ((1, "UNO"), (2, "DOS"), (9, "NADIE"))))
     t = armar_paso1(e, refs, C28, incluir_mes_abierto=incluir)
-    av, dentro = t["avisos"], {r: r not in (vajilla, a_vajilla, SIN) for r in todos}
+    av, dentro = t["avisos"], {r: r not in (vajilla, a_vajilla, SIN, lx_afuera, ly_afuera) for r in todos}
     claves = lambda d: [dentro[r] for r in d[["linea", "sublinea", "rubro"]].itertuples(index=False, name=None)]
+    assert {"LINEA C|NUEVA|P", "LINEA C|NUEVA|Q", "VARIOS|OTRA|Z", k(se_apaga)} <= set(t["datos"].clave) & set(t["me"].clave)
     for c, tabla, venta, plan in (("10", t["datos"], "Venta interna", "PM interno"), ("50", t["me"], "Venta externa", "PM externo")):
         v, m = e["ventas"][e["ventas"].canal == c], e["metas"][e["metas"].canal == c]
         a = av[av.detalle.str.startswith((venta, plan))]
 
         # lo que excluye el perímetro sin ser elección documentada, en avisos y por año
         for df, que, desde in ((v.assign(kg=v.kilos + v.kilos_proy), venta, "000000"), (m.assign(kg=m.kilos_pm), plan, C28.per_cierre)):
-            for tipo, r in (("sin_jerarquia", SIN), ("equivalencia_a_excluida", a_vajilla)):
+            for tipo, regla, r in (("sin_jerarquia", "SIN JERARQUIA", SIN), ("equivalencia_a_excluida", k(a_vajilla), a_vajilla),
+                                   ("equivalencia_a_excluida", "LX", lx_afuera), ("equivalencia_a_excluida", "LY|B|R", ly_afuera)):
                 x = df[(df.linea == r[0]) & (df.rubro == r[2]) & (df.periodo > desde)]
                 esperado = {} if con_excel and que == plan else x.groupby(x.periodo.str[:4]).kg.sum().to_dict()
-                b = a[(a.tipo == tipo) & a.detalle.str.startswith(que)]
-                assert dict(zip(b.detalle.str.extract(r" de (\d{4})")[0], b.kg)) == esperado, (tipo, que)
+                b = a[(a.tipo == tipo) & (a.clave == regla) & a.detalle.str.startswith(que)]
+                assert dict(zip(b.detalle.str.extract(r" de (\d{4})")[0], b.kg)) == esperado, (tipo, regla, que)
 
         # venta: historia por año, y el año en curso partido en el corte
         v = v[claves(v)]
@@ -370,6 +439,10 @@ def test_no_se_pierden_kilos(incluir, con_excel):
         por_anio = v.groupby(v.periodo.str[:4]).kilos.sum()
         assert [tabla[x].sum() for x in ("v2018", "v2021", "v2025")] == [por_anio["2019"], por_anio["2022"], por_anio["2026"]]
         adentro = "202711" if incluir else "202710"
+        cerrado = v.periodo <= C28.per_cierre
+        proy = av[(av.tipo == "proyeccion_cerrada") & av.detalle.str.startswith(venta)]
+        assert proy.kg.tolist() == [v[cerrado].kilos_proy.sum()] and proy.kg.iloc[0] > 0
+        v = v.assign(kg=v.kg.where(~cerrado, v.kilos))
         en_curso = v[v.periodo >= "202701"].groupby("periodo").kg.sum()
         assert tabla.real_2026_ytd.sum() == en_curso[:adentro].sum()
         afuera = av[av.tipo.isin(["mes_abierto_afuera", "venta_posterior"]) & av.detalle.str.startswith(venta)]

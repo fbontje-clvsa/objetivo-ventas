@@ -6,15 +6,17 @@ Avisos, por tipo:
   equivalencia_sin_destino la clave nueva no existe en los datos ni en el diccionario
   equivalencia_sin_uso     la clave vieja no aparece en los datos
   equivalencia_excluida    la clave vieja está en una línea o sublínea excluida: no entra
-  equivalencia_a_excluida  la clave nueva está en una excluida: sus kilos salen del objetivo
+  equivalencia_a_excluida  termina en una excluida, sola o en cadena: esos kilos salen del objetivo.
+                           La clave es la última regla de la cadena
   posible_equivalencia     rubro sin venta este año que se llama como otro que sí vende
   pm_excel_sin_rubro, pm_excel_mes_ausente, pm_excel_id_repetido
   activo_sin_margen, activo_sin_ratio, margen_sin_rubro
   sin_jerarquia            venta o PM sin línea en BigQuery: queda fuera del objetivo
   mes_abierto_afuera       venta del mes abierto que no entra, por mercado
   venta_posterior          venta de meses más nuevos que el abierto, por mercado y mes
+  proyeccion_cerrada       kilos proyectados en meses ya cerrados, por mercado: no se usan
   cierre_distinto          los datos sugieren otro mes de cierre. Sus kilos son la suma de los
-                           dos anteriores
+                           dos tipos de venta posterior
 """
 
 import json
@@ -60,9 +62,8 @@ def armar_paso1(ext: dict[str, pd.DataFrame], refs: dict[str, pd.DataFrame], cic
     # el Excel reemplaza al PM de BigQuery: de ese mercado no hay nada que avisar
     vigentes = metas[pd.Series([("ME" if c == CANAL_EXPORT else "MI") not in excel for c in metas["canal"]],
                                index=metas.index, dtype=bool)]
-    _avisar_excluidos(equiv, todas, vigentes, ciclo, avisos)
+    _avisar_perimetro(equiv, dic, (todas, metas, margen), todas, vigentes, ciclo, avisos)
     todas, metas, margen = (excluir(d) for d in (todas, metas, margen))
-    _avisar_equivalencias(equiv, dic, (todas, metas, margen), avisos)
     # primero se suma cada rubro de BigQuery y después se mira el pronóstico, igual que en margen_rubro_mes
     margen = margen_rubro_mes(margen)
     todas, metas, margen = (excluir(aplicar(d, equiv.destino)) for d in (todas, metas, margen))
@@ -154,39 +155,62 @@ def _kilos_por_anio(ventas: pd.DataFrame, metas: pd.DataFrame, ciclo: Ciclo):
                 yield f"{que} de {a}", kg
 
 
-def _avisar_excluidos(equiv: Equivalencias, ventas: pd.DataFrame, metas: pd.DataFrame, ciclo: Ciclo, avisos: Avisos):
-    """Lo que saca el perímetro y puede ser un error: sin jerarquía, y equivalencias desde o hacia una excluida."""
-    def kilos_de(condicion):
-        return list(_kilos_por_anio(*(df[[condicion(k) for k in df[KEYS].itertuples(index=False, name=None)]]
-                                      if len(df) else df for df in (ventas, metas)), ciclo))
+def _avisar_perimetro(equiv: Equivalencias, dic: Diccionario, cuadros, ventas: pd.DataFrame, metas: pd.DataFrame,
+                      ciclo: Ciclo, avisos: Avisos):
+    """Lo que saca el perímetro y puede ser un error, y las equivalencias que no se usan o no llevan a nada.
 
-    for que, kg in kilos_de(lambda k: k[0] == "SIN JERARQUIA"):
+    Se sigue cada clave de los `cuadros` hasta su destino: una regla puede no apuntar a una excluida
+    y llevar ahí igual, por prefijo o en cadena. Los kilos son los de `ventas` y `metas`.
+    """
+    def kilos_de(claves):
+        return list(_kilos_por_anio(*(df[pd.Series([k in claves for k in df[KEYS].itertuples(index=False, name=None)],
+                                                   index=df.index, dtype=bool)] for df in (ventas, metas)), ciclo))
+
+    todas = set().union(*(claves_de(d) for d in cuadros))
+    for que, kg in kilos_de({k for k in todas if k[0] == "SIN JERARQUIA"}):
         avisos.agregar("sin_jerarquia", "SIN JERARQUIA", f"{que}: no tiene línea en BigQuery y queda afuera", kg)
-    for desde in equiv.reglas:
-        entera = desde + ("",) * (3 - len(desde))
-        final = equiv.destino(entera)
-        if excluido(*entera[:2]):
-            tipo, detalle = "equivalencia_excluida", "esta clave está en una línea o sublínea excluida, no entra"
-        elif excluido(*final[:2]):
-            tipo = "equivalencia_a_excluida"
-            detalle = f"pasa a {clave(*final).rstrip('|')}, que está excluida, y sale del objetivo"
-        else:
+
+    afuera, usadas, finales = {}, set(), set()              # afuera: {(tipo, regla): {clave: destino}}
+    for k in sorted(todas):
+        reglas, final = equiv.seguir(k)
+        if not reglas:
             continue
-        for que, kg in kilos_de(lambda k: equiv.regla(k) == desde) or [("Sin kilos", 0.0)]:
-            avisos.agregar(tipo, "|".join(desde), f"{que}: {detalle}", kg)
+        if excluido(*k[:2]):
+            afuera.setdefault(("equivalencia_excluida", reglas[0]), {})[k] = final
+            usadas.add(reglas[0])
+            continue
+        usadas.update(reglas)
+        if excluido(*final[:2]):
+            afuera.setdefault(("equivalencia_a_excluida", reglas[-1]), {})[k] = final
+        else:
+            finales.add(reglas[-1])
 
-
-def _avisar_equivalencias(equiv: Equivalencias, dic: Diccionario, cuadros, avisos: Avisos):
-    en_datos = set().union(*(claves_de(d) for d in cuadros))
+    en_datos = {k for k in todas if not excluido(*k[:2])}
     conocidas = {k[:n] for k in en_datos | dic.cargadas for n in (1, 2, 3)}
     con_datos = {k[:n] for k in en_datos for n in (1, 2, 3)}
     for desde, hasta in equiv.reglas.items():
         entera = desde + ("",) * (3 - len(desde))
-        if excluido(*entera[:2]) or excluido(*equiv.destino(entera)[:2]):
-            continue                                        # lo informa _avisar_excluidos
-        if desde not in con_datos:
-            avisos.agregar("equivalencia_sin_uso", "|".join(desde), "No hay datos con esta clave")
-        elif hasta not in conocidas and hasta not in equiv.reglas:
+        destino = equiv.destino(entera)
+        if desde not in usadas:
+            if excluido(*entera[:2]):
+                afuera["equivalencia_excluida", desde] = {}
+            elif excluido(*destino[:2]):
+                afuera["equivalencia_a_excluida", desde] = {entera: destino}
+            elif desde not in con_datos:
+                avisos.agregar("equivalencia_sin_uso", "|".join(desde), "No hay datos con esta clave")
+        for tipo in ("equivalencia_excluida", "equivalencia_a_excluida"):
+            claves = afuera.get((tipo, desde))
+            if claves is None:
+                continue
+            if tipo == "equivalencia_excluida":
+                detalle = "esta clave está en una línea o sublínea excluida, no entra"
+            else:
+                destinos = sorted({clave(*d).rstrip("|") for d in claves.values()})
+                detalle = (f"pasa a {', '.join(destinos[:3])}{' y otras' if len(destinos) > 3 else ''}, "
+                           "en una línea o sublínea excluida, y sale del objetivo")
+            for que, kg in kilos_de(claves) or [("Sin kilos en los años y meses que se usan", 0.0)]:
+                avisos.agregar(tipo, "|".join(desde), f"{que}: {detalle}", kg)
+        if desde in finales and hasta not in conocidas:
             avisos.agregar("equivalencia_sin_destino", "|".join(hasta),
                            f"{'|'.join(desde)} pasa a una clave que no está en los datos ni en el diccionario")
 
@@ -216,9 +240,14 @@ def _avisar_rubros(tabla: pd.DataFrame, dic: Diccionario, actuales: set, margen:
 
 
 def _avisar_corte(ventas: pd.DataFrame, ventas_me: pd.DataFrame, ciclo: Ciclo, abierto: str | None, avisos: Avisos):
-    """Toda la venta posterior al corte, real y proyectada."""
+    """La venta que no entra por fecha: toda la posterior al corte y la proyectada en meses cerrados."""
     corte, total = abierto or ciclo.per_cierre, 0.0
     for df, mercado in ((ventas, "interna"), (ventas_me, "externa")):
+        cerrada = df[(df["periodo"] <= ciclo.per_cierre) & (df["kilos_proy"] != 0)]
+        if len(cerrada):
+            avisos.agregar("proyeccion_cerrada", ciclo.per_cierre,
+                           f"Venta {mercado}: hay kilos proyectados en meses ya cerrados y no se usan: "
+                           + ", ".join(sorted(set(cerrada["periodo"]))), cerrada["kilos_proy"].sum())
         despues = df[df["periodo"] > corte]
         for periodo, (real, proy) in despues.groupby("periodo")[["kilos", "kilos_proy"]].sum().iterrows():
             if not real and not proy:

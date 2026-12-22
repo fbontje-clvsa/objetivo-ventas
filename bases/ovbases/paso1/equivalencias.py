@@ -39,17 +39,17 @@ class Equivalencias:
             e.destino(desde + ("*",) * (3 - len(desde)))    # un círculo se informa al leer, no al armar
         return e
 
-    def regla(self, clave: tuple) -> tuple | None:
-        """El `desde` que se le aplica a una clave. Lo más específico manda."""
-        return next((clave[:n] for n in (3, 2, 1) if clave[:n] in self.reglas), None)
-
     def destino(self, clave: tuple) -> tuple:
-        """La clave actual, siguiendo las cadenas."""
-        camino = [clave]
+        return self.seguir(clave)[1]
+
+    def seguir(self, clave: tuple) -> tuple[list[tuple], tuple]:
+        """(los `desde` que se aplican, la clave actual), siguiendo las cadenas. Lo más específico manda."""
+        usadas, camino = [], [clave]
         while True:
-            desde = self.regla(clave)
+            desde = next((clave[:n] for n in (3, 2, 1) if clave[:n] in self.reglas), None)
             if desde is None:
-                return clave
+                return usadas, clave
+            usadas.append(desde)
             clave = self.reglas[desde] + clave[len(desde):]
             camino.append(clave)
             if clave in camino[:-1]:
