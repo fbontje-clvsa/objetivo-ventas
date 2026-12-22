@@ -46,7 +46,9 @@
     modelo: null, calc: null, comparar: '2026 estimado', usuario: '', cambios: [],
     filtroLinea: '', filtroSubl: '', filtroRubro: '', busqueda: '', verDisc: false, colapsadas: new Set(), lineaGraf: null, sublGraf: null, guardando: false, listas: {},
     // aviso = { titulo, texto } o { conflictos }; apartados = filas que el servidor no aceptó, con lo que se escribió
-    aviso: null, apartados: [], motivoApartados: '', guardada: new Map(),
+    aviso: null, apartados: [], guardada: new Map(),
+    // enviando = los cambios del guardado en curso (los nuevos van a `cambios`); inciertos = lo que pudo haber entrado sin que lo sepamos
+    enviando: [], inciertos: new Map(),
     metrica: 'kilos', grafico: 0,
     // mercado externo: solo para ver (pedido del gerente 2026-10-28); arranca siempre apagado
     conME: false,
@@ -104,6 +106,7 @@
     estado.modelo = OV.armarModelo(e);
     estado.guardada = estado.modelo.carga;
     estado.apartados.forEach(a => { estado.modelo = conCambios(estado.modelo, a.cambios) || estado.modelo; });
+    reponerCambios();
     estado.listas = estado.modelo.listas || {};
     estado.anterior = e.anterior || [];
     if (!estado.anterior.length) estado.verComp = false;
@@ -166,14 +169,28 @@
     estado.verGraficos = graficos; if (!comp) guardarPref('vistaGraficos', graficos);
     renderParcial(); window.scrollTo(0, 0);
   }
-  /** Redibujar reemplaza los controles: el foco vuelve al que lo tenía, así se puede seguir con el teclado. */
+  /** Celdas ya confirmadas: su texto no se vuelve a tomar ni se conserva. */
+  const confirmadas = new WeakSet();
+  let redibujando = false;
+  const sinConfirmar = x => !!x && !!x.dataset && !!x.dataset.campo && !confirmadas.has(x) && x.value !== x.defaultValue;
+  /** Redibujar reemplaza los controles: el foco vuelve al que lo tenía, así se puede seguir con el teclado. En una celda
+   *  vuelve también lo que se estaba escribiendo, con el cursor donde estaba. */
   function conFoco(dibujar) {
     const firma = e => e.dataset.foco || e.id || [e.tagName, e.getAttribute('aria-label') || (e.tagName === 'BUTTON' ? e.textContent : '')].join('|');
     const a = document.activeElement, previa = a && a.closest('#app') ? firma(a) : '';
-    dibujar();
+    const texto = previa && sinConfirmar(a) ? a.value : null, valor = a && a.value;
+    const cursor = previa && a.dataset.campo ? [a.selectionStart, a.selectionEnd, a.selectionDirection] : null;
+    // al sacar del documento la celda con el foco, el navegador avisa como si se hubiera salido de ella
+    const anidado = redibujando;
+    redibujando = true;
+    try { dibujar(); } finally { redibujando = anidado; }
     if (!previa || a.isConnected) return;
     const e = enfocar(x => firma(x) === previa);
-    if (e && e.dataset.campo) e.select();
+    if (texto !== null && !(e && e.dataset.campo)) toast('La celda donde estabas escribiendo ya no está. Habías escrito: ' + texto, true);
+    if (!e || !e.dataset.campo) return;
+    if (texto !== null) e.value = texto;
+    if (cursor && e.value === valor) e.setSelectionRange(...cursor); else e.select();
+    if (texto !== null) actualizarEstadoGuardado();
   }
   function enfocar(cual) {
     const e = [...document.querySelectorAll('#app button, #app input, #app select, #app [tabindex]')].find(cual);
@@ -291,14 +308,14 @@
   function actualizarEstadoGuardado() {
     const s = $('#estado-guardado'), b = $('#btn-guardar');
     if (!s) return;
-    const n = estado.cambios.length, total = pendientes();
+    const n = estado.cambios.length, total = pendientes(), escribiendo = sinConfirmar(document.activeElement);
     const texto = total ? total + (total === 1 ? ' cambio sin guardar' : ' cambios sin guardar') : 'Todo guardado';
     if (s.textContent !== texto) s.textContent = texto;
     s.className = 'estado-guardado' + (total ? ' pend' : '');
-    b.disabled = !n || estado.guardando;
+    b.disabled = !(n || escribiendo) || estado.guardando;      // al tocarlo, la celda se confirma antes del clic
     b.textContent = estado.guardando ? 'Guardando…' : (n ? 'Guardar (' + n + ')' : 'Guardar');
   }
-  function pendientes() { return estado.cambios.length + estado.apartados.reduce((t, a) => t + a.cambios.length, 0); }
+  function pendientes() { return estado.enviando.length + estado.cambios.length + estado.apartados.reduce((t, a) => t + a.cambios.length, 0); }
   /** La base "PM 2026" (así queda guardada) es el PM de los próximos 12 meses: se muestra "PM 12M". */
   function etiquetaBase(b) { return b === 'PM 2026' ? 'PM 12M' : OV.textoBase(estado.modelo, b); }
   /** El valor de cada opción es el texto con los años del ciclo, el mismo del Excel: el nombre interno no sale del código. */
@@ -326,7 +343,6 @@
   // ---------- cambios ----------
   function cambiar(nivel, clave, campo, valor) {
     if (estado.soloLectura) { toast('Solo lectura: no podés cargar cambios', true); trasCambio(); return; }
-    if (estado.guardando) { toast('Esperá a que termine de guardar', true); trasCambio(); return; }
     if (valor === NO_ENTENDIDO) { toast('No entendí el número; se mantiene el valor anterior', true); trasCambio(); return; }
     try {
       const r = OV.aplicarCambio(estado.modelo, { nivel, clave, campo, valor });
@@ -335,7 +351,7 @@
       estado.modelo = r.modelo;
       estado.cambios.push(r.log);
       trasCambio();
-    } catch (err) { toast(err.message, true); trasCambio(); }
+    } catch (err) { toast(legible(err.message), true); trasCambio(); }
   }
 
   /** Al salir de una celda con un clic, el cambio llega con el botón del mouse todavía apretado: si se redibujara ahí, lo que
@@ -742,14 +758,14 @@
     const sin = estado.calc.kpi.sinMargen, sd = estado.calc.kpi.sinDatos, sr = estado.calc.kpi.sinRatio;
     const avisos = [
       sin.length && { t: sin.length + (sin.length === 1 ? ' rubro tiene' : ' rubros tienen') + ' kilos pero no margen: no suman a la masa de margen.', l: sin },
-      sd.length && { t: sd.length + (sd.length === 1 ? ' carga apunta' : ' cargas apuntan') + ' a rubros que ya no están en los datos: no se cuentan.', l: sd.map(x => x.nivel + ': ' + x.clave) },
+      sd.length && { t: sd.length + (sd.length === 1 ? ' carga apunta' : ' cargas apuntan') + ' a rubros que ya no están en los datos: no se cuentan.', l: sd.map(x => NIVEL[x.nivel] + ': ' + x.clave) },
       sr.length && { t: sr.length + (sr.length === 1 ? ' rubro' : ' rubros') + ' sin historia de UCOs/venta: cuentan 0 en esas métricas.', l: sr },
     ].filter(Boolean);
     const alertas = avisos.length && !estado.comp ? popover('pop-alertas',
       el('button', { class: 'btn-alerta', type: 'button', 'aria-label': avisos.length + ' avisos sobre los datos',
         html: ICO_ALERTA + '<span class="badge">' + avisos.length + '</span>' }),
       [el('div', { class: 'pop-titulo', text: 'Avisos sobre los datos' })].concat(avisos.map(a => el('div', { class: 'pop-aviso' }, [
-        el('div', { text: a.t }), el('ul', { class: 'pop-lista' }, a.l.map(x => el('li', { text: String(x).split('|').join(' › ') })))])))) : null;
+        el('div', { text: a.t }), el('ul', { class: 'pop-lista' }, a.l.map(x => el('li', { text: legible(x) })))])))) : null;
     return el('div', { class: 'filtros', id: 'filtros' }, [
       ctl('Línea', sel),
       ctl('Sublínea', selSubl),
@@ -1181,11 +1197,12 @@
   /** Enter confirma y salta a la misma columna de la fila de abajo (Shift+Enter, a la de arriba), como en Excel; Tab, a la
    *  celda de al lado. Confirmar redibuja la grilla: el destino se busca de nuevo, y cada campo confirma una sola vez. */
   function confirmarConTeclado(inp, campo, confirmar) {
-    let listo = false;
-    const cambio = () => !listo && inp.value !== inp.defaultValue;
-    const aplicar = () => { if (cambio()) { listo = true; confirmar(inp.value); } };
+    const cambio = () => sinConfirmar(inp);
+    const aplicar = () => { if (!redibujando && cambio()) { confirmadas.add(inp); confirmar(inp.value); } };
     inp.dataset.campo = campo;
     inp.addEventListener('change', aplicar);
+    inp.addEventListener('blur', aplicar);          // un texto que repuso conFoco no dispara change
+    inp.addEventListener('input', actualizarEstadoGuardado);
     inp.addEventListener('keydown', ev => {
       if (ev.key !== 'Enter' && !(ev.key === 'Tab' && cambio())) return;
       const celdas = [...document.querySelectorAll(ev.key === 'Enter' ? '#tabla input[data-campo="' + campo + '"]' : '#tabla [data-foco]')].map(x => x.dataset.foco);
@@ -1223,37 +1240,69 @@
     estado.apartados = estado.apartados.filter(x => x !== a);
     renderParcial();
   }
+  /** Aparta una fila que hoy no se puede guardar, con lo que se escribió. */
+  function apartar(cambios, motivo) {
+    estado.apartados.push({ nivel: cambios[0].nivel, clave: cambios[0].clave, donde: legible(nombreClave(cambios[0].nivel, cambios[0].clave)), cambios, motivo });
+  }
+  function porFila(cambios) {
+    const filas = new Map();
+    cambios.forEach(c => filas.set(deFila(c), (filas.get(deFila(c)) || []).concat(c)));
+    return [...filas.values()];
+  }
+  /** Pone lo que falta guardar sobre un modelo recién leído. El "anterior" no se toca: es lo que vio quien cargó, y si
+   *  otra persona lo cambió en el medio el servidor lo informa. Lo que ya no tiene dónde ir se aparta, no se pierde. */
+  function reponerCambios() {
+    porFila(estado.cambios).forEach(cs => {
+      const m = conCambios(estado.modelo, cs);
+      if (m) { estado.modelo = m; return; }
+      apartar(cs, 'Cambiaron las bases y ya no se puede cargar ahí.');
+      estado.cambios = estado.cambios.filter(c => !cs.includes(c));
+    });
+  }
+  /** Manda lo que hay hasta ahora. Se puede seguir cargando: lo que se cambie mientras tanto queda para el próximo. */
   async function guardar() {
     if (!estado.cambios.length || estado.guardando) return;
-    estado.guardando = true; actualizarEstadoGuardado();
-    let res = null;
-    try {
-      res = await servidor('guardar', { cambios: estado.cambios, carga: OV.filasCarga(estado.modelo) });
-    } catch (err) { noSeGuardo(err); }
-    if (res) {
-      estado.cambios = []; estado.aviso = null;
-      if (await releer('Se guardó')) toast('Guardado');
+    const enviados = estado.cambios, enviada = estado.modelo.carga;
+    const pedido = { cambios: enviados, carga: OV.filasCarga(estado.modelo) };
+    estado.guardando = true; estado.enviando = enviados; estado.cambios = [];
+    actualizarEstadoGuardado();
+    let res = null, error = null;
+    try { res = await servidor('guardar', pedido); } catch (err) { error = err; }
+    estado.enviando = [];
+    if (error) {
+      estado.cambios = enviados.concat(estado.cambios);
+      if (error.incierto) recordarIncierto(enviados, enviada);
+      noSeGuardo(error);
+    } else {
+      estado.aviso = null;
+      if (await releer('Se guardó', enviados, enviada)) toast('Guardado');
       avisarConflictos(res);
+      estado.inciertos.clear();
     }
     estado.guardando = false;
     renderParcial();
+  }
+  /** Si ese guardado había entrado, al repetirlo esos valores aparecen como de otro: son propios. */
+  function recordarIncierto(cambios, carga) {
+    porFila(cambios).forEach(([c]) => Object.entries(carga.get(deFila(c)) || { base: '', modo: '', valor: null, mnManual: null }).forEach(([campo, v]) => {
+      const k = deFila(c) + '|' + campo;
+      estado.inciertos.set(k, (estado.inciertos.get(k) || new Set()).add(v === '' ? null : v));
+    }));
   }
   /** Nada de lo escrito se pierde. Si el servidor dice qué filas no sirven, se apartan y el resto se puede guardar. */
   function noSeGuardo(err) {
     const malas = new Set((err.claves || []).map(deFila)), deMalas = estado.cambios.filter(c => malas.has(deFila(c)));
     if (!deMalas.length) { estado.aviso = { titulo: err.incierto ? 'Guardado sin confirmar' : 'No se pudo guardar', texto: err.message }; return; }
     estado.aviso = null;
-    estado.motivoApartados = legible(err.message);
     estado.cambios = estado.cambios.filter(c => !malas.has(deFila(c)));
-    malas.forEach(k => {
-      const cambios = deMalas.filter(c => deFila(c) === k);
-      if (cambios.length) estado.apartados.push({ nivel: cambios[0].nivel, clave: cambios[0].clave, donde: nombreClave(cambios[0].nivel, cambios[0].clave), cambios });
-    });
+    porFila(deMalas).forEach(cs => apartar(cs, legible(err.message)));
   }
-  /** Trae lo que hayan guardado otros mientras tanto. Lo de recién ya está guardado aunque esto falle. */
-  async function releer(hecho) {
+  /** Trae lo que hayan guardado otros mientras tanto. Lo de recién (`cambios`, con su `carga`) ya está guardado aunque
+   *  esto falle: se anota como guardado solo eso, no lo apartado ni lo que se siguió cargando. */
+  async function releer(hecho, cambios, carga) {
     try { await cargarEstado(); return true; } catch (err) {
-      estado.guardada = estado.modelo.carga;
+      estado.guardada = new Map(estado.guardada);
+      cambios.map(deFila).forEach(k => { if (carga.has(k)) estado.guardada.set(k, carga.get(k)); else estado.guardada.delete(k); });
       estado.aviso = { titulo: hecho + ', pero no pudimos traer lo último', texto: err.message + ' Recargá la página para ver los datos al día.' };
       return false;
     }
@@ -1267,6 +1316,7 @@
 
   // ---------- avisos que se quedan ----------
   const CAMPO = { base: 'Base', modo: 'Modo', valor: 'Valor', mnManual: 'Margen $/kg', nuevo: 'Rubro nuevo' };
+  const NIVEL = { linea: 'Línea', sublinea: 'Sublínea', rubro: 'Rubro' };
   const legible = t => String(t).replace(/NUEVO\|/g, '').replace(/\|/g, ' › ');
   /** Un valor cargado como se lee; el % o los kg los dice el modo. */
   function fmtCampo(campo, v, modo, base) {
@@ -1279,12 +1329,15 @@
   /** Lo que otra persona guardó mientras la página estaba abierta y ahora quedó distinto. Si quedó igual no hay nada que
    *  avisar: pasa también al repetir un guardado que ya había entrado. */
   function avisarConflictos(res) {
-    const queda = c => { const v = OV.getCarga(estado.modelo, c.nivel, c.clave)[c.campo]; return v === '' || v === undefined ? null : v; };
-    const lista = ((res && res.conflictos) || []).filter(c => queda(c) !== c.enHoja);
+    // lo que quedó guardado, no lo que se siguió cargando
+    const guardada = c => estado.guardada.get(deFila(c)) || {};
+    const queda = c => { const v = guardada(c)[c.campo]; return v === '' || v === undefined ? null : v; };
+    const propio = c => c.usuario === estado.usuario && (estado.inciertos.get(deFila(c) + '|' + c.campo) || new Set()).has(c.enHoja);
+    const lista = ((res && res.conflictos) || []).filter(c => queda(c) !== c.enHoja && !propio(c));
     if (!lista.length) return;
-    const modoAntes = c => { const m = lista.find(x => x.campo === 'modo' && deFila(x) === deFila(c)); return m ? m.enHoja : OV.getCarga(estado.modelo, c.nivel, c.clave).modo; };
+    const modoAntes = c => { const m = lista.find(x => x.campo === 'modo' && deFila(x) === deFila(c)); return m ? m.enHoja : guardada(c).modo; };
     const filas = lista.map(c => [nombreClave(c.nivel, c.clave), CAMPO[c.campo] || c.campo, fmtCampo(c.campo, c.enHoja, modoAntes(c)),
-      c.usuario === estado.usuario ? 'vos, en otra ventana' : c.usuario || 'no se sabe', fmtCampo(c.campo, queda(c), OV.getCarga(estado.modelo, c.nivel, c.clave).modo)]);
+      c.usuario === estado.usuario ? 'vos, en otra ventana' : c.usuario || 'no se sabe', fmtCampo(c.campo, queda(c), guardada(c).modo)]);
     estado.aviso = Object.assign({}, estado.aviso, { conflictos: filas });
   }
   function tablaDe(titulos, filas) {
@@ -1311,7 +1364,7 @@
       const buscar = k => estado.apartados.find(x => deFila(x) === k);
       cajas.push(el('div', { class: 'aviso', role: 'alert' }, [
         el('b', { text: (n === 1 ? 'No se pudo guardar 1 ' : 'No se pudieron guardar ' + n + ' ') + (rubros ? 'rubro' : 'fila') + (n === 1 ? '' : 's') }),
-        el('p', { text: 'Motivo: ' + estado.motivoApartados }),
+        ...[...new Set(estado.apartados.map(x => x.motivo))].map(x => el('p', { text: 'Motivo: ' + x })),
         el('p', { text: 'Lo que escribiste sigue acá.' + (estado.cambios.length ? ' El resto se guarda con el botón Guardar.' : '') }),
         tablaDe(['Dónde', 'Lo que escribiste', ''], estado.apartados.map(x => { const k = deFila(x); return [x.donde,
           x.cambios.map(c => CAMPO[c.campo] + ': ' + fmtCampo(c.campo, c.nuevo, modo(x))).join(' · '),
@@ -1331,12 +1384,13 @@
     const fondo = el('div', { class: 'modal-fondo', onclick: ev => { if (ev.target === fondo) cerrar(); } });
     const pie = el('div', { class: 'pie' });
     const m = el('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'modal-titulo', tabindex: '-1' }, [el('h2', { id: 'modal-titulo', text: titulo }), cuerpo, pie]);
-    const enfocables = () => [...m.querySelectorAll('button, input, select')].filter(x => !x.disabled);
+    const enfocables = () => [...m.querySelectorAll('button, input, select')].filter(x => !x.disabled && !x.closest('.oculto'));
     m.addEventListener('keydown', ev => {
       if (ev.key === 'Escape') { ev.preventDefault(); cerrar(); return; }
       if (ev.key !== 'Tab') return;
       const e = enfocables(), i = e.indexOf(document.activeElement), borde = ev.shiftKey ? 0 : e.length - 1;
-      if (e.length && (i < 0 || i === borde)) { ev.preventDefault(); e[ev.shiftKey ? e.length - 1 : 0].focus(); }
+      if (!e.length) ev.preventDefault();             // mientras trabaja no hay adónde ir: el foco se queda
+      else if (i < 0 || i === borde) { ev.preventDefault(); e[ev.shiftKey ? e.length - 1 : 0].focus(); }
     });
     fondo.appendChild(m);
     function cerrar() {
@@ -1345,13 +1399,18 @@
       if (antes && antes.isConnected) antes.focus();
       else if (antes) enfocar(x => x.tagName === antes.tagName && (x.getAttribute('aria-label') || x.textContent) === (antes.getAttribute('aria-label') || antes.textContent));
     }
-    /** Corre algo que tarda con los botones apagados, para que no se mande dos veces. */
+    /** Corre algo que tarda con los botones apagados, para que no se mande dos veces. Un botón apagado pierde el foco: lo
+     *  toma la ventana, y al terminar vuelve. */
     async function ocupado(hacer) {
       if (m.getAttribute('aria-busy') === 'true') return;
+      const foco = document.activeElement;
       m.setAttribute('aria-busy', 'true');
+      m.focus();
       const apagados = [...m.querySelectorAll('button')].filter(b => !b.disabled);
       apagados.forEach(b => { b.disabled = true; });
-      try { await hacer(); } finally { m.removeAttribute('aria-busy'); apagados.forEach(b => { b.disabled = false; }); }
+      try { await hacer(); } finally { m.removeAttribute('aria-busy'); apagados.forEach(b => { b.disabled = false; });
+        if (document.activeElement === m || !m.contains(document.activeElement)) (enfocables().find(x => x === foco) || enfocables()[0] || m).focus();
+      }
     }
     botones({ cerrar, ocupado }).forEach(b => { if (b) pie.appendChild(b); });
     document.body.appendChild(fondo);
@@ -1410,7 +1469,7 @@
         const r = OV.agregarNuevo(estado.modelo, { linea: L ? L.clave : linea, sublinea, rubro, idRubro: $('#n-id').value, kg, mn });
         try { await servidor('agregarRubro', { nuevo: r.nuevo, carga: [r.carga], cambios: [r.log] }); } catch (err) { duda = duda || !!err.incierto; throw err; }
         // el servidor puede haberlo puesto en la línea de hoy: se busca en lo que quedó guardado
-        if (!await releer('Se agregó el rubro')) estado.modelo = r.modelo;
+        if (!await releer('Se agregó el rubro', [r.log], r.modelo.carga)) estado.modelo = r.modelo;
       }
       const n = buscarNuevo(L ? L.clave : linea, sublinea, rubro) || estado.modelo.nodos.find(x => x.nuevo && x.nivel === 'rubro' && igual(x.rubro, rubro));
       if (n) mostrarRubro(n);
@@ -1450,10 +1509,10 @@
     const ws = XLSX.utils.aoa_to_sheet(h.filas);
     h.formulas.forEach((f, ref) => { ws[ref] = Object.assign(ws[ref] || {}, { t: 'n', f }); delete ws[ref].v; });
     const rango = XLSX.utils.decode_range(ws['!ref']);
-    rango.e.c = Math.max(rango.e.c, 36); ws['!ref'] = XLSX.utils.encode_range(rango);
+    rango.e.c = Math.max(rango.e.c, OV.COLS_EXCEL.length - 1); ws['!ref'] = XLSX.utils.encode_range(rango);
     ws['!cols'] = OV.COLS_EXCEL.map((c, i) => ({ wch: i === 3 ? 34 : (i < 3 ? 14 : 11), hidden: i === 36 }));
     ws['!freeze'] = { xSplit: 4, ySplit: 5 };
-    const pctCols = ['O', 'P', 'Q', 'R', 'AB', 'AC', 'AD', 'AF', 'AI'], kgCols = ['G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'Z', 'AA', 'AE', 'AG', 'AH', 'AJ'];
+    const pctCols = ['O', 'P', 'Q', 'R', 'AB', 'AC', 'AD', 'AF', 'AI'], kgCols = ['G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'Z', 'AA', 'AE', 'AG', 'AH', 'AJ', 'AL'];
     for (let r = 6; r <= rango.e.r + 1; r++) {
       pctCols.forEach(c => { const ref = c + r; if (ws[ref]) ws[ref].z = '0.0%'; });
       kgCols.forEach(c => { const ref = c + r; if (ws[ref]) ws[ref].z = '#,##0'; });
@@ -1495,7 +1554,9 @@
     fr.onload = async () => {
       try {
         await conXlsx();
-        const d = diffDesdeWorkbook(XLSX.read(new Uint8Array(fr.result), { type: 'array' }));
+        const wb = XLSX.read(new Uint8Array(fr.result), { type: 'array', cellNF: true });
+        if (!exigirGuardado('importar')) return;       // se pudo cargar algo mientras se leía
+        const d = diffDesdeWorkbook(wb);
         if (estado.aviso) { estado.aviso = null; renderParcial(); }
         mostrarDiff(d);
       } catch (err) { mal(err); }
@@ -1515,8 +1576,9 @@
     if (Object.values(C).some(c => (aoa[4] || [])[c] !== OV.COLS_EXCEL[c])) throw new Error('Cambiaron las columnas o las primeras filas de la hoja, y se podría leer un número en lugar de otro. Exportá el Excel de nuevo y cargá ahí los cambios, sin agregar ni sacar columnas.');
     const NIV = { 'Línea': 'linea', 'SUBLÍNEA': 'sublinea', RUBRO: 'rubro' };
     const celda = (f, nivel) => ({ nivel, clave: f[C.clave], base: f[C.base], modo: nivel === 'general' ? '' : f[C.modo], valor: f[C.valor] });
-    const celdas = aoa.slice(5).filter(f => NIV[f[0]] && f[C.clave]).map(f => celda(f, NIV[f[0]]));
-    if (aoa[1] && aoa[1][C.clave] === OV.CLAVE_GENERAL) celdas.unshift(Object.assign(celda(aoa[1], 'general')));
+    const enPorcentaje = i => { const x = ws[XLSX.utils.encode_cell({ r: i, c: C.valor })]; return !!x && /%/.test(String(x.z)); };
+    const celdas = aoa.map((f, i) => (i > 4 && NIV[f[0]] && f[C.clave] ? Object.assign(celda(f, NIV[f[0]]), { enPorcentaje: enPorcentaje(i) }) : null)).filter(Boolean);
+    if (aoa[1] && aoa[1][C.clave] === OV.CLAVE_GENERAL) celdas.unshift(celda(aoa[1], 'general'));
     const nuevosWs = wb.Sheets['Nuevos'];
     const nuevos = nuevosWs ? XLSX.utils.sheet_to_json(nuevosWs, { defval: '' }).map(n => Object.assign({}, n, { kg_2027: n['kg_' + T.ciclo] })) : [];
     return OV.diffImportacion(estado.modelo, celdas, nuevos);
@@ -1545,6 +1607,7 @@
       aplicar.classList.toggle('oculto', !filas.length);
     };
     async function importar(cerrar) {
+      if (!exigirGuardado('importar')) return null;
       let m = estado.modelo; const logs = [], nuevosOut = [];
       let res = null;
       try {
@@ -1560,7 +1623,7 @@
         dibujar((err.incierto ? '' : 'No se pudo importar: ') + legible(err.message));
         return null;
       }
-      if (!await releer('Se importó')) estado.modelo = m;
+      if (!await releer('Se importó', logs, m.carga)) estado.modelo = m;
       nuevosOut.forEach(x => { const n = buscarNuevo(x.linea, x.sublinea, x.rubro); if (n) mostrarRubro(n); });
       avisarConflictos(res); renderParcial();
       toast('Importado: ' + logs.length + ' cambio(s)' + (res.nuevosOmitidos ? '. ' + res.nuevosOmitidos + ' rubro(s) ya los había agregado otra persona: se tomaron los kilos del Excel' : ''));
@@ -1579,7 +1642,7 @@
   }
 
   // el menú avisa antes de salir si hay algo sin guardar
-  window.OV_PENDIENTES = pendientes;
+  window.OV_PENDIENTES = () => pendientes() + (sinConfirmar(document.activeElement) ? 1 : 0);
   window.APP = { init, estado, renderParcial, cambiar, guardar };
   document.addEventListener('DOMContentLoaded', init);
 }());

@@ -536,13 +536,22 @@
   // ---------- importación ----------
   /** Qué cambia si se aplica el Excel. `noAplicadas` es lo que se escribió y no se puede usar, con el motivo;
    *  `ignoradas`, las claves que no se conocen. `modo` y `valor` se aplican juntos o no se aplica ninguno. */
+  /** Número de una celda del Excel: si es un número va tal cual (el % ya viene como fracción); si es un texto se lee
+   *  igual que lo que se escribe en la pantalla: "1.234" son 1234 kilos y "5" o "5%" son 5 %. */
+  function numExcel(v, enPct) {
+    if (typeof v !== 'string') return parseNum(v);
+    const n = parseEntrada(v);
+    return n !== null && enPct ? n / 100 : n;
+  }
+  /** `enPorcentaje`: la celda de Valor tiene formato de %, y ahí Excel divide por 100 lo que se escribe. */
   function diffImportacion(modelo, celdas, nuevosExcel) {
     const cambios = [], ignoradas = [], noAplicadas = [];
     (celdas || []).forEach(c => {
       const nivel = str(c.nivel), clave = str(c.clave);
       const act = getCarga(modelo, nivel, clave), valorAct = vacio(act.valor) ? null : act.valor;
       let nuevaBase = baseDeTexto(modelo, c.base);
-      const nuevoModo = str(c.modo).toLowerCase(), nuevoValor = parseNum(c.valor);
+      const nuevoModo = str(c.modo).toLowerCase(), enKg = nivel === 'rubro' && nuevoModo === 'kg';
+      const sinValor = str(c.valor) === '', nuevoValor = numExcel(c.valor, !enKg);
       const no = (campo, valor, motivo) => noAplicadas.push({ nivel, clave, campo, valor, motivo });
       if (nivel !== 'general') {
         const n = modelo.indice.get(clave);
@@ -550,8 +559,8 @@
         if (n.estado === 'disc' || n.soloMe) {
           const motivo = n.estado === 'disc' ? 'El rubro está discontinuado y no lleva carga. Para relanzarlo, cargalo en la hoja Nuevos.' : 'Vende solo en el mercado externo: no lleva carga.';
           if (nuevaBase !== (act.base || '')) no('base', c.base, motivo);
-          if (nuevoModo !== (act.modo || '') && !vacio(nuevoModo) && vacio(c.valor)) no('modo', c.modo, motivo);
-          if (!vacio(c.valor) && nuevoValor !== valorAct) no('valor', c.valor, motivo);
+          if (nuevoModo !== (act.modo || '') && !vacio(nuevoModo) && sinValor) no('modo', c.modo, motivo);
+          if (!sinValor && nuevoValor !== valorAct) no('valor', c.valor, motivo);
           return;
         }
       }
@@ -561,7 +570,7 @@
         if (nuevaBase !== (act.base || '')) cambios.push({ nivel, clave, campo: 'base', anterior: act.base || null, nuevo: nuevaBase || null });
       }
       const kgAfuera = nivel !== 'rubro' && nuevoModo === 'kg';
-      const malModo = kgAfuera || (nuevoModo !== '' && !MODOS.includes(nuevoModo)), malValor = !vacio(c.valor) && nuevoValor === null;
+      const malModo = kgAfuera || (nuevoModo !== '' && !MODOS.includes(nuevoModo)), malValor = !sinValor && nuevoValor === null;
       if (malModo || malValor) {
         if (malModo) no('modo', c.modo, kgAfuera ? 'Los kilos se cargan solo por rubro.' : 'El modo tiene que ser % o kg.');
         if (malValor) no('valor', c.valor, 'No es un número.');
@@ -569,6 +578,14 @@
         return;
       }
       const modoAct = act.modo || '';
+      const textoPct = typeof c.valor === 'string' && c.valor.includes('%');
+      if (enKg && !sinValor && nuevoValor !== valorAct && (textoPct || (c.enPorcentaje && typeof c.valor === 'number'))) {
+        if (nuevoModo !== modoAct) no('modo', c.modo, 'Va junto con el valor, que no se pudo usar.');
+        no('valor', textoPct ? c.valor : String(Math.round(c.valor * 1e6) / 1e4).replace('.', ',') + '%', textoPct
+          ? 'El modo es kg y el valor está escrito como porcentaje.'
+          : 'El modo es kg pero la celda tiene formato de porcentaje, y Excel divide por 100 lo que se escribe ahí. Cambiá el formato de la celda a Número y escribí los kilos de nuevo.');
+        return;
+      }
       if (nivel === 'rubro' && nuevoModo !== modoAct && !(nuevoValor === null && valorAct === null) && (nuevoModo === 'kg' || modoAct === 'kg')) {
         cambios.push({ nivel, clave, campo: 'modo', anterior: modoAct || null, nuevo: nuevoModo || null });
       }
@@ -579,25 +596,33 @@
     modelo.raiz.hijos.forEach(L => { porNombreLinea.set(L.nombre, L.clave); porNombreLinea.set(L.clave, L.clave); });
     (nuevosExcel || []).forEach(n => {
       let linea = str(n.linea);
-      const sublinea = str(n.sublinea), rubro = str(n.rubro), kg = parseNum(n.kg_2027);
+      const sublinea = str(n.sublinea), rubro = str(n.rubro), kg = numExcel(n.kg_2027), mn = numExcel(n.mn);
       const no = motivo => noAplicadas.push({ nivel: 'rubro', clave: [linea, sublinea, rubro].filter(x => x).join('|'), campo: 'nuevo', valor: vacio(n.kg_2027) ? null : n.kg_2027, motivo });
       if (!linea || !sublinea || !rubro) { if (linea || sublinea || rubro || !vacio(n.kg_2027)) no('Faltan la línea, la sublínea o el rubro.'); return; }
       linea = porNombreLinea.get(linea) || linea;
       const clave = claveNuevo(linea, sublinea, rubro);
-      if (modelo.indice.has(clave)) { ignoradas.push(clave); return; }
+      const yaEsta = modelo.nodos.find(x => x.nivel === 'rubro' && x.nuevo && str(x.clave).toLocaleUpperCase('es') === clave.toLocaleUpperCase('es'));
+      if (yaEsta) {
+        const mismos = kg !== null && getCarga(modelo, 'rubro', yaEsta.clave).valor === kg;
+        no(mismos ? 'Ya está agregado, con esos mismos kilos.' : 'Ya está agregado: para cambiar sus kilos, cargalos en su fila de la hoja principal.');
+        return;
+      }
       if (rubroEnBases(modelo, linea, sublinea, rubro)) { no('Ya está en las bases: cargá sus kilos en su fila.'); return; }
       if (nuevos.some(x => claveNuevo(x.linea, x.sublinea, x.rubro) === clave)) { no('Está dos veces en la hoja Nuevos: vale la primera.'); return; }
       if (kg === null) { no('Faltan los kilos.'); return; }
-      nuevos.push({ linea, sublinea, rubro, idRubro: str(n.id_rubro), kg, mn: parseNum(n.mn) });
+      if (mn === null && str(n.mn) !== '') noAplicadas.push({ nivel: 'rubro', clave: [linea, sublinea, rubro].join('|'), campo: 'mnManual', valor: n.mn, motivo: 'No es un número: el rubro se agrega sin margen.' });
+      nuevos.push({ linea, sublinea, rubro, idRubro: str(n.id_rubro), kg, mn });
     });
     return { cambios, nuevos, ignoradas, noAplicadas };
   }
 
   // ---------- Excel para trabajar offline (fórmulas de la spec v1) ----------
+  // "MN $/kg ini / fin" son la historia. El efectivo es el de la pantalla: el cargado a mano o, si no hay, el último; con ese
+  // sale la masa. Va después de la clave porque importar busca las columnas por posición.
   const colsExcel = ciclo => { const a = n => String(ciclo - n); return ['Nivel', 'Línea', 'Sublínea', 'Rubro', 'ID', 'Estado', a(6), a(5), a(4), a(3), a(2), a(1) + ' estimado', 'PM ' + a(1),
     '12M a cierre', 'TEA 5a', 'TEA 3a', a(1) + ' vs ' + a(2), a(1) + ' vs PM', 'Base', 'Modo', 'Valor', 'Base efectiva', 'Modo efectivo',
     'Valor efectivo', 'Origen', 'Base kg', 'KG ' + a(0), 'Var vs base', 'Var vs ' + a(1) + ' est', 'Var vs PM ' + a(1), 'Dif kg vs ' + a(1) + ' est', 'Aporte',
-    'MN $/kg ini', 'MN $/kg fin', 'Var MN', 'Masa margen ' + a(0), 'clave']; };
+    'MN $/kg ini', 'MN $/kg fin', 'Var MN', 'Masa margen ' + a(0), 'clave', 'MN $/kg efectivo']; };
   const COLS = colsExcel(CICLO_NOMBRES);     // las posiciones no cambian con el ciclo; los títulos sí
   function colLetra(i) { let s = ''; i += 1; while (i > 0) { const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); } return s; }
   const C = {}; COLS.forEach((n, i) => { C[n] = colLetra(i); });
@@ -628,6 +653,8 @@
     }
     filas.push(f2);
     const f3 = new Array(COLS.length).fill(''); filas.push(f3);
+    // con formato de % (el de casi todos), Excel guarda 15 cuando se escribe 1500
+    if (!espejo) f3[18] = 'Para cargar kilos: poné kg en Modo y dale formato Número a la celda de Valor antes de escribir.';
     const f4 = new Array(COLS.length).fill(''); f4[11] = 'Total ' + (modelo.ciclo - 1) + ' est'; f4[26] = 'Total KG ' + modelo.ciclo; f4[27] = 'Var'; f4[35] = 'Masa margen'; filas.push(f4);
     filas.push(colsExcel(modelo.ciclo));
     formulas.set('L3', 'L6'); formulas.set('AA3', 'AA6'); formulas.set('AB3', 'AB6'); formulas.set('AJ3', 'AJ6');
@@ -673,7 +700,7 @@
       fila[36] = f.nivel === 'total' ? CLAVE_TOTAL : f.clave;
       if (f.nivel === 'rubro') {
         [f.m.v2021, f.m.v2022, f.m.v2023, f.m.v2024, f.m.v2025, f.m.est2026, f.m.pm2026, f.m.v12m].forEach((v, i) => { fila[6 + i] = v; });
-        fila[32] = vacio(f.m.mnIni) ? '' : f.m.mnIni; fila[33] = vacio(f.m.mnFin) ? '' : f.m.mnFin;
+        fila[32] = vacio(f.m.mnIni) ? '' : f.m.mnIni; fila[33] = vacio(f.m.mnFin) ? '' : f.m.mnFin; fila[37] = vacio(f.mn) ? '' : f.mn;
         fila[18] = verBase(f.carga.base || ''); fila[19] = f.carga.modo || ''; fila[20] = vacio(f.carga.valor) ? '' : f.carga.valor;
         if (espejo) {
           [6, 7, 8, 9, 10, 11, 12, 13].forEach(i => { fila[i] = ''; });
@@ -686,7 +713,8 @@
             : 'VLOOKUP($AK' + r + ',Datos!$A:$AC,' + COL_DATOS.mn_fin + ',0)';
           const respaldoSeguro = f.nuevo ? respaldo : vkDatos(r, 'mn_fin', true);
           formulas.set('AH' + r, 'IFERROR(IF(' + vkMn + '<>"",' + vkMn + ',' + respaldo + '),' + respaldoSeguro + ')');
-          fila[18] = ''; fila[19] = ''; fila[20] = '';
+          fila[18] = ''; fila[19] = ''; fila[20] = ''; fila[37] = '';
+          formulas.set('AL' + r, 'AH' + r);
           formulas.set('S' + r, vkCarga('rubro', '$AK' + r, 'base'));
           formulas.set('T' + r, vkCarga('rubro', '$AK' + r, 'modo'));
           formulas.set('U' + r, vkCarga('rubro', '$AK' + r, 'valor'));
@@ -701,7 +729,7 @@
         formulas.set('Y' + r, 'IF(U' + r + '<>"","propio",IF(U' + rs + '<>"","sublínea",IF(U' + rl + '<>"","línea",IF($U$2<>"","general",""))))');
         formulas.set('Z' + r, 'CHOOSE(MATCH(V' + r + ',' + LISTAS + ',0),L' + r + ',M' + r + ',K' + r + ')');
         formulas.set('AA' + r, f.estado === 'disc' ? '0' : 'IF(X' + r + '="",Z' + r + ',IF(W' + r + '="kg",X' + r + ',Z' + r + '*(1+X' + r + ')))');
-        formulas.set('AJ' + r, 'IF(AH' + r + '<>"",AA' + r + '*AH' + r + ',"")');
+        formulas.set('AJ' + r, 'IF(AL' + r + '<>"",AA' + r + '*AL' + r + ',"")');
         formulasRatio(r);
         if (f.estado !== 'disc') {
           validaciones.push({ ref: 'S' + r, col: 'S', lista: 'Listas!$A$2:$A$4' });
@@ -725,7 +753,11 @@
         } else {
           formulas.set('AG' + r, 'IF(L' + r + '>0,(' + rango.map(x => 'IF(AG' + x + '<>"",AG' + x + '*L' + x + ',0)').join('+') + ')/L' + r + ',"")');
         }
-        formulas.set('AH' + r, 'IF(AA' + r + '>0,AJ' + r + '/AA' + r + ',"")');
+        // el histórico, pesado con los kilos del OV: así "Var MN" sigue siendo de la historia aunque haya márgenes a mano
+        formulas.set('AH' + r, 'IF(AA' + r + '>0,' + (f.nivel === 'sublinea'
+          ? 'SUMPRODUCT(AH' + rango.desde + ':AH' + rango.hasta + ',AA' + rango.desde + ':AA' + rango.hasta + ')'
+          : '(' + rango.map(x => 'IF(AH' + x + '<>"",AH' + x + '*AA' + x + ',0)').join('+') + ')') + '/AA' + r + ',"")');
+        formulas.set('AL' + r, 'IF(AA' + r + '>0,AJ' + r + '/AA' + r + ',"")');
         formulasRatio(r);
         if (f.nivel !== 'total') validaciones.push({ ref: 'S' + r, col: 'S', lista: 'Listas!$A$2:$A$4' });
         formatos.set('U' + r, 'pct'); formatos.set('X' + r, 'pct');

@@ -41,6 +41,11 @@ Para ver el Paso 1 en cada situación:
 
 En PowerShell las variables se ponen antes: `$env:OV_USUARIO_LOCAL='gabi@example.com'; npm run local`.
 
+Para leer y armar los Excel del Paso 1 se usa `@e965/xlsx`, que republica SheetJS en npm. Para
+pasar al archivo oficial, bajar `xlsx.mini.min.js` de <https://cdn.sheetjs.com>, dejarlo en el repo,
+apuntar ahí la constante `XLSX` de `app/src/servidor.js` y sacar la dependencia (las pruebas también
+la usan).
+
 ## Pruebas
 
 ```sh

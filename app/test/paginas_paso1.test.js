@@ -222,6 +222,212 @@ test('guardado dudoso: conserva todo, y al repetirlo no informa un conflicto con
   assert.equal(p.w.OV_PENDIENTES(), 0);
 });
 
+// --- seguir cargando mientras se guarda -------------------------------------------------
+
+// Deja el guardado esperando: `soltar(respuesta)` lo termina; sin respuesta contesta el servidor.
+function demorar(p, metodos = ['guardar']) {
+  let soltar;
+  const listo = new Promise((ok) => { soltar = ok; });
+  p.corte = async (metodo) => (metodos.includes(metodo) ? listo : null);
+  return (respuesta = null) => { p.corte = null; soltar(respuesta); };
+}
+const guardados = (p) => p.llamadas.filter((l) => l.metodo === 'guardar');
+// Lo que hace la persona al teclear: cambia el texto y queda el cursor, sin confirmar la celda.
+function teclear(p, clave, texto, desde = texto.length, hasta = desde) {
+  const c = p.celda('valor', 'rubro', clave);
+  c.focus();
+  c.value = texto;
+  c.setSelectionRange(desde, hasta);
+  c.dispatchEvent(new p.w.Event('input', { bubbles: true }));
+}
+const fallaServidor = () => json(500, { error: 'Falla de prueba', codigo: 'interno' });
+
+for (const [caso, respuesta] of [['entra', () => null], ['falla', fallaServidor],
+  ['es rechazado', () => json(400, { error: 'No va.', codigo: 'pedido', claves: [{ nivel: 'rubro', clave: R02 }] })]]) {
+  test(`lo que se está escribiendo cuando el guardado ${caso} sigue en la celda, con el cursor donde estaba`, async (t) => {
+    const p = await abrir(await levantar(t));
+    await p.listo();
+    p.poner('valor', 'rubro', R02, '9');
+    const soltar = demorar(p);
+    p.$('#btn-guardar').click();
+    teclear(p, R03, '153', 1, 2);
+    soltar(respuesta());
+    await p.quieto();
+    const c = p.celda('valor', 'rubro', R03);
+    assert.equal(c.value, '153');
+    assert.equal(p.d.activeElement, c);
+    assert.deepEqual([c.selectionStart, c.selectionEnd], [1, 2]);
+    c.blur(); // el navegador no avisa con change si el texto lo puso la página
+    assert.equal(p.celda('valor', 'rubro', R03).value, '153');
+    await p.guardar();
+    assert.equal(p.celda('valor', 'rubro', R03).value, '153');
+    assert.equal(guardados(p).at(-1).args[0].cambios.at(-1).nuevo, 1.53);
+  });
+}
+
+test('redibujar por otro motivo tampoco borra lo que se está escribiendo', async (t) => {
+  const p = await abrir(await levantar(t));
+  await p.listo();
+  teclear(p, R03, '15');
+  p.w.APP.renderParcial();
+  assert.equal(p.celda('valor', 'rubro', R03).value, '15');
+  assert.equal(p.celda('valor', 'rubro', R03).selectionStart, 2);
+  assert.equal(p.salida(), true, 'y avisa si se cierra la página');
+});
+
+test('lo confirmado durante un guardado queda para el siguiente, también en la misma celda', async (t) => {
+  const sitio = await levantar(t);
+  const p = await abrir(sitio);
+  await p.listo();
+  p.poner('valor', 'rubro', R02, '9');
+  const soltar = demorar(p);
+  p.$('#btn-guardar').click();
+  p.poner('valor', 'rubro', R02, '15');
+  p.poner('valor', 'linea', 'BETA', '7');
+  assert.equal(p.w.OV_PENDIENTES(), 3, 'hasta que termine cuenta todo');
+  soltar();
+  await p.quieto();
+  assert.equal(p.$('#btn-guardar').textContent, 'Guardar (2)');
+  assert.equal(p.celda('valor', 'rubro', R02).value, '15');
+  assert.equal(p.celda('valor', 'linea', 'BETA').value, '7');
+  assert.equal(guardados(p)[0].args[0].cambios.length, 1, 'el primer guardado llevó solo lo que había');
+  assert.equal(guardados(p)[0].args[0].carga.find((c) => c.clave === R02).valor, 0.09);
+  await p.guardar();
+  assert.equal(guardados(p)[1].args[0].cambios.find((c) => c.clave === R02).anterior, 0.09, 'parte de lo que quedó guardado');
+  assert.equal(p.texto('#avisos'), '', 'no es un conflicto con uno mismo');
+  assert.equal(p.w.OV_PENDIENTES(), 0);
+  const otra = await abrir(sitio, 'gabi@example.com');
+  await otra.listo();
+  assert.equal(otra.kg(R02), '4.316', '3.753 + 15 %');
+});
+
+test('si el guardado falla, lo de antes y lo de durante se guardan juntos', async (t) => {
+  const p = await abrir(await levantar(t));
+  await p.listo();
+  p.poner('valor', 'rubro', R02, '9');
+  const soltar = demorar(p);
+  p.$('#btn-guardar').click();
+  p.poner('valor', 'rubro', R03, '15');
+  soltar(fallaServidor());
+  await p.quieto();
+  assert.match(p.texto('#avisos'), /Falla de prueba/);
+  assert.equal(p.$('#btn-guardar').textContent, 'Guardar (2)');
+  await p.guardar();
+  assert.deepEqual([R02, R03].map((r) => p.celda('valor', 'rubro', r).value), ['9', '15']);
+  assert.equal(p.w.OV_PENDIENTES(), 0);
+});
+
+test('si se rechaza un rubro, lo cargado durante el guardado queda para guardar', async (t) => {
+  const p = await abrir(await levantar(t));
+  await p.listo();
+  p.poner('valor', 'rubro', R02, '9');
+  const soltar = demorar(p);
+  p.$('#btn-guardar').click();
+  p.poner('valor', 'rubro', R03, '15');
+  soltar(json(400, { error: 'No va.', codigo: 'pedido', claves: [{ nivel: 'rubro', clave: R02 }] }));
+  await p.quieto();
+  assert.equal(p.$('#btn-guardar').textContent, 'Guardar (1)');
+  assert.match(p.texto('#avisos'), /PRODUCTO ROJO 02.*9 %/);
+  await p.guardar();
+  assert.deepEqual([R02, R03].map((r) => p.celda('valor', 'rubro', r).value), ['9', '15']);
+  assert.equal(p.w.OV_PENDIENTES(), 1);
+});
+
+test('guardado dudoso con más cambios: el siguiente va con otro identificador y no choca con uno mismo', async (t) => {
+  const p = await abrir(await levantar(t));
+  await p.listo();
+  p.poner('valor', 'rubro', R02, '9');
+  let n = 0;
+  p.corte = async (metodo, seguir) => {
+    if (metodo !== 'guardar') return null;
+    n += 1;
+    if (n === 1) { await seguir(); p.poner('valor', 'rubro', R02, '15'); } // entró, pero la respuesta no llega
+    return new TypeError('Failed to fetch');
+  };
+  await p.guardar();
+  assert.match(p.texto('#avisos'), /No sabemos si se guardó/);
+  p.corte = null;
+  await p.guardar();
+  const porId = new Map();
+  for (const l of guardados(p)) porId.set(l.id, [...(porId.get(l.id) || []), JSON.stringify(l.args)]);
+  assert.equal(porId.size, 2);
+  for (const cuerpos of porId.values()) assert.equal(new Set(cuerpos).size, 1, 'un identificador, un solo contenido');
+  assert.equal(p.texto('#avisos'), '');
+  assert.equal(p.celda('valor', 'rubro', R02).value, '15');
+  assert.equal(p.w.OV_PENDIENTES(), 0);
+});
+
+test('otra persona cambió lo que se corrigió durante el guardado: se avisa', async (t) => {
+  const sitio = await levantar(t);
+  const [p, caro] = [await abrir(sitio), await abrir(sitio, 'caro@example.com')];
+  await Promise.all([p.listo(), caro.listo()]);
+  caro.poner('valor', 'rubro', R03, '12');
+  p.poner('valor', 'rubro', R02, '9');
+  const soltar = demorar(p);
+  p.$('#btn-guardar').click();
+  p.poner('valor', 'rubro', R03, '15');
+  await caro.guardar();
+  soltar();
+  await p.quieto();
+  await p.guardar();
+  assert.match(p.texto('#avisos'), /PRODUCTO VERDE 03.*12 %.*caro@example\.com.*15 %/);
+});
+
+test('cambiaron las bases durante el guardado: lo que ya no tiene fila queda a la vista', async (t) => {
+  const sitio = await levantar(t);
+  const p = await abrir(sitio);
+  await p.listo();
+  p.poner('valor', 'rubro', R01, '4.100');
+  const soltar = demorar(p);
+  p.$('#btn-guardar').click();
+  p.poner('valor', 'rubro', R03, '15');
+  await cambiarBases(sitio.almacen, sitio.ciclo);
+  soltar();
+  await p.quieto();
+  assert.match(p.texto('#avisos'), /PRODUCTO VERDE 03.*15 %/);
+  assert.equal(p.w.OV_PENDIENTES(), 1);
+});
+
+test('Guardar se prende con lo que se está escribiendo, antes de salir de la celda', async (t) => {
+  const p = await abrir(await levantar(t));
+  await p.listo();
+  assert.equal(p.$('#btn-guardar').disabled, true);
+  teclear(p, R02, '9');
+  assert.equal(p.$('#btn-guardar').disabled, false);
+});
+
+test('descartar después de guardar sin poder releer: no queda el valor descartado', async (t) => {
+  const p = await abrir(await levantar(t));
+  await p.listo();
+  p.poner('valor', 'rubro', R02, '11');
+  p.poner('valor', 'rubro', R03, '13');
+  p.corte = async (metodo) => (metodo === 'guardar' ? json(400, { error: 'No va.', codigo: 'pedido', claves: [{ nivel: 'rubro', clave: R02 }] }) : null);
+  await p.guardar();
+  p.corte = async (metodo) => (metodo === 'getEstado' ? fallaServidor() : null);
+  await p.guardar();
+  p.apretar('Descartar', '#avisos');
+  assert.equal(p.celda('valor', 'rubro', R02).value, '');
+  assert.equal(p.kg(R02), '3.866');
+  assert.equal(p.celda('valor', 'rubro', R03).value, '13', 'lo guardado sigue');
+});
+
+test('los avisos sobre los datos no muestran prefijos internos', async (t) => {
+  const sitio = await levantar(t);
+  const p = await abrir(sitio);
+  await p.listo();
+  p.poner('valor', 'rubro', R03, '13');
+  await p.guardar();
+  await agregar(p, ['LINEA ALFA', 'ALFA UNO', 'PRODUCTO GRIS 30', '15']);
+  await cambiarBases(sitio.almacen, sitio.ciclo);
+  const otra = await abrir(sitio);
+  await otra.listo();
+  otra.apretar('Sí', '#cab');
+  const avisos = otra.texto('.pop-alertas');
+  assert.match(avisos, /PRODUCTO GRIS 30/);
+  assert.match(avisos, /Rubro: ALFA › ALFA UNO › PRODUCTO VERDE 03/);
+  assert.doesNotMatch(avisos, /NUEVO|rubro: /);
+});
+
 test('se guardó pero no se pudo volver a leer: no dice que falló', async (t) => {
   const p = await abrir(await levantar(t));
   await p.listo();
@@ -401,6 +607,79 @@ test('exportar, cambiar el Excel e importarlo', async (t) => {
   assert.equal(p.kg('NUEVO|BETA|BETA UNO|PRODUCTO GRIS 31'), '90');
   assert.equal(p.celda('base', 'rubro', R03).value, 'PM 2027');
   assert.equal(p.w.OV_PENDIENTES(), 0);
+});
+
+const bajarExcel = async (p) => {
+  const n = p.bajadas.length;
+  p.apretar('Exportar Excel');
+  await p.hasta(() => p.bajadas.length > n, 'la descarga');
+  return p.excel();
+};
+const previaDe = async (p, bytes) => { await p.subir(bytes); await p.hasta(() => p.$('.modal'), 'la vista previa'); return p.texto('.modal'); };
+
+test('importar se frena si mientras tanto se cargó algo', async (t) => {
+  const p = await abrir(await levantar(t));
+  await p.listo();
+  const cambiado = editar(await bajarExcel(p), (wb, fila) => fila(R02)('valor', 0.25));
+  await p.subir(cambiado);
+  p.poner('valor', 'rubro', R03, '15'); // el archivo todavía se está leyendo
+  await p.hasta(() => /Guardá primero/.test(p.texto('body')), 'el aviso');
+  assert.equal(p.$('.modal'), null);
+  assert.equal(p.w.OV_PENDIENTES(), 1);
+  await p.guardar();
+  await previaDe(p, cambiado);
+  p.poner('valor', 'rubro', R03, '16');
+  p.apretar('Aplicar e importar', '.modal');
+  await p.quieto();
+  assert.equal(p.llamadas.some((l) => l.metodo === 'importar'), false);
+  assert.equal(p.celda('valor', 'rubro', R03).value, '16');
+});
+
+test('importar: kilos escritos en una celda con formato de porcentaje no se aplican, y se dice cómo arreglarlo', async (t) => {
+  const p = await abrir(await levantar(t));
+  await p.listo();
+  const trampa = editar(await bajarExcel(p), (wb, fila) => {
+    fila(R02)('modo', 'kg'); // la celda de Valor sigue en 0.0%: al escribir 1500, Excel guarda 15
+    const ws = wb.Sheets[wb.SheetNames[0]];
+    const filas = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
+    ws[`U${filas.findIndex((f) => f[36] === R02) + 1}`] = { t: 'n', v: 15, z: '0.0%' };
+    fila(R03)('valor', 0.07);
+  });
+  const previa = await previaDe(p, trampa);
+  assert.match(previa, /1 cambio\(s\)/);
+  assert.match(previa, /No se aplica.*PRODUCTO ROJO 02.*1500%.*formato de porcentaje.*formato de la celda a Número/);
+});
+
+test('el Excel explica cómo cargar kilos, y un archivo sin la columna nueva se importa igual', async (t) => {
+  const p = await abrir(await levantar(t));
+  await p.listo();
+  const bytes = await bajarExcel(p);
+  const ws = XLSX.read(bytes).Sheets['OV 2028'];
+  assert.match(ws.S3.v, /kg.*formato Número/);
+  assert.equal(ws.AK5.v, 'clave');
+  assert.equal(ws.AL5.v, 'MN $/kg efectivo');
+  const viejo = editar(bytes, (wb, fila) => {
+    fila(R02)('valor', 0.25);
+    const h = wb.Sheets['OV 2028'];
+    for (const ref of Object.keys(h)) if (/^AL\d/.test(ref) || ref === 'S3') delete h[ref];
+    h['!ref'] = h['!ref'].replace('AL', 'AK');
+  });
+  assert.match(await previaDe(p, viejo), /1 cambio\(s\) y 0 rubro.*25 %/);
+});
+
+test('mientras una ventana trabaja, el foco no se escapa', async (t) => {
+  const p = await abrir(await levantar(t));
+  await p.listo();
+  const cambiado = editar(await bajarExcel(p), (wb, fila) => fila(R02)('valor', 0.25));
+  await previaDe(p, cambiado);
+  const soltar = demorar(p, ['importar']);
+  p.apretar('Aplicar e importar', '.modal');
+  await p.hasta(() => p.$('.modal[aria-busy]'), 'que trabaje');
+  assert.ok(p.$('.modal').contains(p.d.activeElement));
+  assert.equal(p.tecla(p.d.activeElement, 'Tab'), false, 'Tab no sale de la ventana');
+  soltar(fallaServidor());
+  await p.quieto();
+  assert.equal(p.d.activeElement.textContent, 'Aplicar e importar');
 });
 
 test('un Excel de otro ciclo, o con las columnas corridas, no se importa', async (t) => {
