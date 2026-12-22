@@ -43,6 +43,7 @@ test('configuración completa de la nube', () =>
     iapAudiencia: 'audiencia',
     adminInicial: 'ana@example.com',
     jobBases: 'job-bases',
+    usuarioLocal: '',
     puerto: 9000,
   }));
 
@@ -67,3 +68,10 @@ test('OV_CICLO es obligatorio y es un año de cuatro cifras', () => {
 
 test('PORT tiene que ser un número de puerto', () =>
   assert.throws(() => cargarConfig({ OV_MODO: 'local', OV_CICLO: '2028', PORT: 'x' }), /PORT/));
+
+test('OV_USUARIO_LOCAL solo se toma en modo local', () => {
+  const env = { OV_USUARIO_LOCAL: 'ana@example.com' };
+  assert.equal(cargarConfig({ ...env, OV_MODO: 'local', OV_CICLO: '2028' }).usuarioLocal, 'ana@example.com');
+  assert.equal(cargarConfig({ ...NUBE, ...env }).usuarioLocal, '');
+  assert.equal(cargarConfig({ OV_MODO: 'local', OV_CICLO: '2028' }).usuarioLocal, '');
+});

@@ -39,6 +39,8 @@ function cargarConfig(env) {
     iapAudiencia: env.OV_IAP_AUDIENCIA || '',
     adminInicial: env.OV_ADMIN_INICIAL || '',
     jobBases: env.OV_JOB_BASES || '',
+    // Quién entra en modo local; en la nube el mail sale solo de la firma de IAP.
+    usuarioLocal: modo === 'local' ? env.OV_USUARIO_LOCAL || '' : '',
     puerto,
   };
 }
