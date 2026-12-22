@@ -56,6 +56,18 @@ test('el guardado va entero dentro de una transacción, y primero toma el candad
     donde(/INSERT INTO `[^`]*paso2_resumen`/), donde(/INSERT INTO `[^`]*guardados`/), donde(/^COMMIT TRANSACTION$/), donde(/^SELECT estado/)];
   assert.deepEqual(orden, orden.toSorted((a, b) => a - b));
   assert.equal(orden.at(-1), s.length - 1, 'el resultado es la última sentencia');
+  // Qué se controla antes de escribir, y en qué orden se decide.
+  const plano = s.join('; ');
+  for (const parte of [
+    "SELECT AS STRUCT COUNT(*), COUNTIF(usuario != @usuario OR ciclo != @ciclo) FROM `proyecto-datos.pruebas.guardados` WHERE id_guardado = @id",
+    'COUNTIF(filas > 1), COUNTIF(version != esperada),',
+    'IFNULL(v.version, 0) AS version',
+    "CASE WHEN bloqueadas != 1 THEN 'candado' WHEN ajenos > 0 THEN 'id_ajeno' WHEN previos > 0 THEN 'repetido' "
+      + "WHEN duplicadas > 0 THEN 'duplicada' WHEN cambiadas > 0 THEN 'version' ELSE 'ok' END",
+    "IF estado != 'ok' THEN ROLLBACK TRANSACTION; ELSE MERGE",
+    'WHEN MATCHED AND v.version = p.esperada THEN UPDATE',
+    'WHEN NOT MATCHED AND p.esperada = 0 THEN INSERT',
+  ]) assert.ok(plano.includes(parte), `falta: ${parte}`);
   // Después de cada escritura se controla cuántas filas entraron.
   s.forEach((x, i) => { if (/INSERT INTO|MERGE/.test(x)) assert.match(s[i + 1], /^ASSERT @@row_count = .* AS '[^']+'$/); });
   // Una sola fecha: la del candado.
