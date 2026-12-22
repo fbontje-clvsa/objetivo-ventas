@@ -684,6 +684,88 @@ test('un agregado a mano que en las bases figura discontinuado sigue contando', 
   assert.equal(totalDe(await paso1.getEstado(ctx())), antes);
 });
 
+const RELANZADO = `NUEVO|${E}`;
+const lanzarDe = (estado) => [...OV.clavesLanzar(OV.armarModelo(estado), estado.anterior)];
+const relanzar = (estado, mas) => altaDe(estado, { linea: 'L2', sublinea: 'S3', rubro: 'E', kg: 100, ...mas });
+// Bases en las que `clave` cambia de estado y de datos.
+async function cambiarRubro(almacen, version, clave, mas) {
+  await activar(almacen, version, { datos: DATOS.map((d) => (d.clave === clave ? { ...d, ...mas } : d)) });
+  await sembrar(almacen, { bases_versiones: [{ paso: 1, version: version - 1, estado: 'lista' }] });
+}
+
+test('un rubro discontinuado se relanza agregándolo a mano, solo o importado; los kilos cuentan una vez', async () => {
+  for (const metodo of ['agregarRubro', 'importar']) {
+    const { almacen, paso1 } = await preparar();
+    // Una carga de cuando se vendía: si quedara, al volver a las bases le ganaría a la del relanzamiento.
+    await sembrar(almacen, { paso1_cargas: [{ nivel: 'rubro', clave: E, base: 'PM 2026', valor: 0.1 }] }, { PASO1: 1 });
+    const antes = await paso1.getEstado(ctx());
+    const alta = relanzar(antes);
+    await paso1[metodo](ctx('ana'), metodo === 'importar' ? { cambios: alta.cambios, nuevos: [alta.nuevo], carga: alta.carga } : alta);
+    const con = await paso1.getEstado(ctx());
+    assert.equal(totalDe(con), totalDe(antes) + 100, metodo);
+    assert.deepEqual(cargado(con), { [`rubro:${RELANZADO}`]: '100 kg' }, metodo);
+    const [g] = await almacen.leer('guardados', { ciclo: CICLO, usuario: 'ana@example.com' });
+    assert.deepEqual(g.resumen.cambios.filter((c) => c.clave === E).map((c) => [c.campo, c.anterior, c.nuevo]), [['base', 'PM 2026', null], ['valor', 0.1, null]]);
+    await rechaza(paso1.agregarRubro(ctx('beto'), alta), /^El rubro ya existe/);
+
+    await cambiarRubro(almacen, 2, E, { estado: 'activo', est_2026: 40, pm_2026: 40 });
+    const activo = await paso1.getEstado(ctx());
+    assert.equal(totalDe(activo), totalDe(con), `${metodo}: al volver a las bases no se pierde ni se duplica`);
+    assert.deepEqual(cargado(activo), { [`rubro:${E}`]: '100 kg' });
+    assert.deepEqual(activo.nuevos, []);
+    await rechaza(paso1.agregarRubro(ctx('beto'), alta), /^El rubro ya existe/);
+  }
+});
+
+test('si el discontinuado hoy se vende con otro nombre, no se relanza: ya existe', async () => {
+  const { almacen, paso1 } = await preparar();
+  await conReglas(almacen, ['rubro', E, D]);
+  const alta = relanzar(await paso1.getEstado(ctx()));
+  await rechaza(paso1.agregarRubro(ctx(), alta), /^El rubro ya existe/);
+});
+
+test('un relanzamiento es un producto a lanzar hasta que entra en una foto, también si antes vuelve a las bases', async () => {
+  const { almacen, paso1 } = await preparar();
+  await paso1.fotoPaso1(ctx()); // acá figura discontinuado, en cero
+  await paso1.agregarRubro(ctx(), relanzar(await paso1.getEstado(ctx())));
+  assert.deepEqual(lanzarDe(await paso1.getEstado(ctx())), [RELANZADO]);
+  assert.equal(RELANZADO in kilosDe((await paso1.fotoPaso1(ctx())).filas), false);
+  await cambiarRubro(almacen, 2, E, { estado: 'activo', est_2026: 40, pm_2026: 40 });
+  assert.deepEqual(lanzarDe(await paso1.getEstado(ctx())), [E], 'volver a las bases no lo mete solo en el OV oficial');
+  assert.equal(E in kilosDe((await paso1.fotoPaso1(ctx())).filas), false);
+  assert.equal(kilosDe((await paso1.fotoPaso1(ctx(), { incluirLanzar: true })).filas)[E], 100);
+  assert.deepEqual(lanzarDe(await paso1.getEstado(ctx())), []);
+});
+
+test('un relanzamiento que ya entró en la foto sigue adentro cuando vuelve a las bases', async () => {
+  const { almacen, paso1 } = await preparar();
+  await paso1.agregarRubro(ctx(), relanzar(await paso1.getEstado(ctx())));
+  const foto = kilosDe((await paso1.fotoPaso1(ctx())).filas);
+  assert.deepEqual([foto[RELANZADO], foto[E]], [100, 0]);
+  await cambiarRubro(almacen, 2, E, { estado: 'activo', est_2026: 40, pm_2026: 40 });
+  const estado = await paso1.getEstado(ctx());
+  assert.deepEqual(lanzarDe(estado), []);
+  assert.deepEqual(estado.anterior.filter((a) => a.rubro === 'E').map((a) => [a.clave, a.kg_2027]), [[E, 100]], 'una sola fila en el Comparativo');
+  const { kg } = OV.comparativo(OV.armarModelo(estado), estado.anterior).get(E);
+  assert.deepEqual([kg.ant, kg.act], [100, 100]);
+  assert.equal(kilosDe((await paso1.fotoPaso1(ctx())).filas)[E], 100);
+});
+
+test('si el rubro tenía OV en la foto, relanzarlo no lo vuelve un producto a lanzar', async () => {
+  const { almacen, paso1 } = await preparar();
+  await paso1.fotoPaso1(ctx());
+  await cambiarRubro(almacen, 2, D, { estado: 'disc', est_2026: 0, pm_2026: 0, pm_2026_resto: 0, real_2026_ytd: 0 });
+  await paso1.agregarRubro(ctx(), relanzar(await paso1.getEstado(ctx()), { rubro: 'D', kg: 80 }));
+  let estado = await paso1.getEstado(ctx());
+  assert.equal(lanzarDe(estado).includes(`NUEVO|${D}`), false);
+  assert.deepEqual(estado.anterior.filter((a) => a.rubro === 'D').map((a) => [a.clave, a.kg_2027]), [[`NUEVO|${D}`, 200]]);
+  await cambiarRubro(almacen, 3, D, {});
+  estado = await paso1.getEstado(ctx());
+  assert.deepEqual(lanzarDe(estado), []);
+  assert.deepEqual(estado.anterior.filter((a) => a.rubro === 'D').map((a) => [a.clave, a.kg_2027]), [[D, 200]]);
+  assert.equal(kilosDe((await paso1.fotoPaso1(ctx())).filas)[D], 80);
+});
+
 // --- páginas abiertas con bases viejas ---------------------------------------------
 
 test('una página abierta antes de activar bases: sus claves se traducen y entra todo', async () => {

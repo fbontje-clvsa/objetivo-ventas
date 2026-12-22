@@ -18,7 +18,10 @@ function crearClaves(bases, nuevos) {
     return Boolean(nodo) && nodo.nivel === nivel && !nodo.soloMe;
   };
 
+  const cuenta = (clave) => esta(deBases, 'rubro', clave) && deBases.get(clave).estado !== 'disc';
+
   // Línea y sublínea actuales de un rubro agregado a mano, y su clave en las bases si ya está.
+  // `nombres` son las claves con las que las bases lo pueden tener.
   function ubicar({ linea, sublinea, rubro }) {
     const vieja = `${linea}|${sublinea}`;
     const actual = traducir(vieja);
@@ -27,19 +30,22 @@ function crearClaves(bases, nuevos) {
       && (esta(deBases, 'sublinea', actual) || (!esta(deBases, 'linea', linea) && esta(deBases, 'linea', otraLinea)));
     const lugar = muda ? { linea: otraLinea, sublinea: otraSublinea } : { linea, sublinea };
     const clave = `${lugar.linea}|${lugar.sublinea}|${rubro}`;
-    const enBases = [`${vieja}|${rubro}`, traducir(`${vieja}|${rubro}`), clave].find((c) => esta(deBases, 'rubro', c)) ?? null;
-    return { ...lugar, clave, enBases };
+    const nombres = [...new Set([`${vieja}|${rubro}`, traducir(`${vieja}|${rubro}`), clave])];
+    const enBases = nombres.find(cuenta) ?? nombres.find((c) => esta(deBases, 'rubro', c)) ?? null;
+    return { ...lugar, clave, nombres, enBases };
   }
 
   // Un rubro agregado a mano que después apareció en las bases deja de contar y su carga pasa
   // al de las bases. Si ahí figura discontinuado no: ese vale cero y los kilos se perderían.
   const reemplazados = new Map(); // clave del agregado -> clave en las bases
+  const mismoRubro = new Map(); // clave en las bases -> {agregado, vigente}: cuál de las dos cuenta
   const lugares = new Map(); // línea|sublínea|rubro de hoy -> clave guardada
   const vigentes = [];
   for (const n of nuevos) {
     if (n.activo !== 'si') { vigentes.push(n); continue; }
     const { linea, sublinea, clave, enBases } = ubicar(n);
-    if (enBases && deBases.get(enBases).estado !== 'disc') { reemplazados.set(n.clave, enBases); continue; }
+    if (enBases) mismoRubro.set(enBases, { agregado: n.clave, vigente: cuenta(enBases) ? enBases : n.clave });
+    if (cuenta(enBases)) { reemplazados.set(n.clave, enBases); continue; }
     lugares.set(clave, n.clave);
     vigentes.push({ ...n, linea, sublinea });
   }
@@ -53,7 +59,7 @@ function crearClaves(bases, nuevos) {
     return esta(modelo.indice, nivel, otra) ? otra : clave;
   }
 
-  return { nuevos: vigentes, modelo, actual, ubicar, lugares };
+  return { nuevos: vigentes, modelo, actual, ubicar, cuenta, lugares, mismoRubro };
 }
 
 // --- lo que manda una página -----------------------------------------------------
@@ -81,20 +87,24 @@ function rechazar(problemas) {
 }
 
 // Pasa un pedido (el de leerPedido) a las claves de hoy y controla que todas puedan recibir
-// carga. Devuelve {cambios, carga, altas, omitidos}; `omitidos` son los rubros nuevos que ya
-// había agregado alguien.
+// carga. Devuelve {cambios, carga, altas, omitidos, dormidas}; `omitidos` son los rubros nuevos
+// que ya había agregado alguien, y `dormidas` las cargas de cuando un rubro que se relanza
+// estaba en las bases: hoy no cuentan, pero si volviera le ganarían a la del relanzamiento.
 function ponerAlDia({ cambios, carga, nuevos }, { claves, bases, cargas }) {
   const problemas = [];
   const traducidas = new Map(); // llave como vino -> clave de hoy
-  const [altas, omitidos] = [[], []];
+  const [altas, omitidos, dormidas] = [[], [], []];
   for (const n of nuevos) {
-    const { linea, sublinea, clave: lugar, enBases } = claves.ubicar(n);
+    const { linea, sublinea, clave: lugar, nombres, enBases } = claves.ubicar(n);
     const previa = claves.lugares.get(lugar);
     const clave = previa ?? OV.claveNuevo(linea, sublinea, n.rubro);
     traducidas.set(llave({ nivel: 'rubro', clave: n.clave }), clave);
     if (previa) omitidos.push({ ...n, linea, sublinea, clave });
-    else if (enBases) problemas.push({ motivo: 'repetido', nivel: 'rubro', clave: n.clave });
-    else altas.push({ ...n, linea, sublinea, clave });
+    else if (claves.cuenta(enBases)) problemas.push({ motivo: 'repetido', nivel: 'rubro', clave: n.clave });
+    else {
+      altas.push({ ...n, linea, sublinea, clave });
+      dormidas.push(...cargas.filter((c) => c.nivel === 'rubro' && nombres.includes(c.clave)));
+    }
   }
   const conProblema = new Set(problemas.map(llave));
   const modelo = altas.length ? OV.armarModelo({ ...bases, nuevos: [...claves.nuevos, ...altas], carga: [] }) : claves.modelo;
@@ -129,7 +139,7 @@ function ponerAlDia({ cambios, carga, nuevos }, { claves, bases, cargas }) {
   rechazar([...new Map(problemas.map((p) => [llave(p), p])).values()]);
 
   const alDia = (x) => ({ ...x, clave: traducidas.get(llave(x)) });
-  return { cambios: cambios.map(alDia), carga: carga.map(alDia), altas, omitidos };
+  return { cambios: cambios.map(alDia), carga: carga.map(alDia), altas, omitidos, dormidas };
 }
 
 module.exports = { crearClaves, ponerAlDia, llave };

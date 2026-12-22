@@ -19,6 +19,7 @@ const DIA = new Intl.DateTimeFormat('es-AR', { timeZone: ZONA, day: 'numeric', m
 const limpia = (clave) => String(clave).trim().normalize('NFC');
 const oVacio = (v) => v ?? ''; // la pantalla espera '' en una celda vacía, como daba la planilla
 const oNulo = (v) => (v === '' || v === undefined ? null : v);
+const deFila = (fila, campo) => oNulo(fila?.[campo === 'mnManual' ? 'mn_manual' : campo]);
 const porTexto = (a, b) => (a < b ? -1 : Number(a > b));
 const masNueva = (a, b) => porTexto(b.fecha, a.fecha) || porTexto(b.id_guardado, a.id_guardado);
 
@@ -99,18 +100,32 @@ function ultimaFoto(filas) {
 // `pm_cerrado` es el PM que la foto tenía para los meses que cerraron desde entonces: la foto
 // guarda su PM mes por mes (`pm_meses`, solo los que estaban sin cerrar) y acá se suman los
 // que en las bases de hoy ya son venta. Lo que queda sigue siendo `pm_resto`.
-function anteriorDeFoto(foto, { modelo, actual: hoy }, corte) {
-  if (!foto) return [];
+// Un rubro de las bases y el mismo agregado a mano (un relanzamiento) son uno solo: queda la fila
+// que tenía datos, con la clave del que hoy cuenta. Así, que el rubro vuelva a las bases no
+// cambia si es o no un producto a lanzar.
+function anteriorDeFoto(completa, { modelo, actual, mismoRubro }, corte) {
+  if (!completa) return [];
+  const relanzado = (f) => {
+    const par = mismoRubro.get(actual('rubro', f.clave));
+    return par && f.clave !== par.agregado ? par : null;
+  };
+  const conDatos = (f) => Boolean(f.kg || f.est_2026 || f.pm_2026);
+  const foto = completa.filter((f) => conDatos(f) || !relanzado(f) || relanzado(f).vigente === relanzado(f).agregado);
+  const hoy = (f) => {
+    const par = conDatos(f) ? relanzado(f) : null;
+    if (par) return par.vigente;
+    return nodo(f.clave) ? f.clave : actual('rubro', f.clave);
+  };
   const propias = new Set(foto.map((f) => f.clave));
   const nodo = (clave) => {
     const n = modelo.indice.get(clave);
     return n?.nivel === 'rubro' ? n : null;
   };
   return foto.map((f) => {
-    const actual = nodo(f.clave) ? f.clave : hoy('rubro', f.clave);
-    const renombrada = actual !== f.clave && !propias.has(actual);
-    if (renombrada) propias.add(actual);
-    const clave = renombrada ? actual : f.clave;
+    const otra = hoy(f);
+    const renombrada = otra !== f.clave && !propias.has(otra);
+    if (renombrada) propias.add(otra);
+    const clave = renombrada ? otra : f.clave;
     const { linea, sublinea, rubro } = nodo(clave) || f; // con el nombre y el lugar de hoy
     const cerrado = Object.entries(f.pm_meses || {}).reduce((t, [mes, kg]) => (mes <= corte ? t + kg : t), 0);
     return {
@@ -212,7 +227,7 @@ function crearPaso1({ almacen, reintento }) {
 
   // Suma lo que mandó la pantalla a lo que hay guardado ahora. Solo cambian los campos tocados.
   function fusionar(estado, pedido) {
-    const { cambios, carga, altas, omitidos } = ponerAlDia(pedido, estado);
+    const { cambios, carga, altas, omitidos, dormidas } = ponerAlDia(pedido, estado);
     const deNuevo = (n, mas) => ({ nivel: 'rubro', clave: n.clave, anterior: null, ...mas });
     const guardado = (clave) => estado.cargas.find((c) => c.nivel === 'rubro' && c.clave === clave)?.valor;
     const kilos = (clave) => carga.find((c) => c.nivel === 'rubro' && c.clave === clave).valor;
@@ -222,6 +237,7 @@ function crearPaso1({ almacen, reintento }) {
       ...altas.map((n) => deNuevo(n, { campo: 'nuevo' })),
       // Lo agregó otra persona con sus kilos: si son distintos, es un conflicto.
       ...omitidos.map((n) => deNuevo(n, { campo: 'valor', anterior: guardado(n.clave) === kilos(n.clave) ? kilos(n.clave) : null })),
+      ...dormidas.flatMap((c) => CAMPOS.map((campo) => ({ nivel: c.nivel, clave: c.clave, campo, anterior: deFila(c, campo) }))),
     ];
 
     const r = OV.fusionarCarga(estado.cargas, todos, carga);
@@ -231,7 +247,6 @@ function crearPaso1({ almacen, reintento }) {
     const filas = new Map();
     const registro = [];
     const guardar = (x) => filas.set(llave(x), x);
-    const deFila = (fila, campo) => oNulo(fila?.[campo === 'mnManual' ? 'mn_manual' : campo]);
     const anotar = ({ nivel, clave }, previa, valores) => {
       for (const campo of CAMPOS) {
         const [anterior, nuevo] = [deFila(previa, campo), valores[campo] ?? null];
