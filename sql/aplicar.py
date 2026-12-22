@@ -12,14 +12,15 @@ El dataset tiene que existir: este script no lo crea.
 
 import argparse
 import os
-import re
 import sys
 from pathlib import Path
 
 CARPETA = Path(__file__).resolve().parent
+sys.path.insert(0, str(CARPETA.parent / "bases"))
+
+from ovbases.nombres import validar_destino  # noqa: E402
+
 ARCHIVOS = ("001_tablas.sql", "002_vistas.sql", "003_candado.sql")
-PROYECTO = re.compile(r"[a-z][a-z0-9-]{4,28}[a-z0-9]")
-DATASET = re.compile(r"[A-Za-z0-9_]{1,1024}")
 
 
 def leer_sql(destino):
@@ -59,11 +60,11 @@ def main(argumentos=None):
         print("Falta el proyecto: definí OV_PROYECTO_DATOS o usá --proyecto.", file=sys.stderr)
         return 2
     # Van pegados dentro del SQL: solo se aceptan nombres bien formados.
-    for que, valor, patron in (("proyecto", args.proyecto, PROYECTO), ("dataset", args.dataset, DATASET)):
-        if not patron.fullmatch(valor):
-            print(f"El nombre de {que} no es válido: {valor!r}", file=sys.stderr)
-            return 2
-    destino = f"{args.proyecto}.{args.dataset}"
+    try:
+        destino = validar_destino(args.proyecto, args.dataset)
+    except ValueError as e:
+        print(e, file=sys.stderr)
+        return 2
 
     if args.mostrar:
         if hasattr(sys.stdout, "reconfigure"):
