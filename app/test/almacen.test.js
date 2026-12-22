@@ -327,16 +327,47 @@ test('conReintento corta a los `intentos` y tira el último ErrorVersion', async
   await assert.rejects(conReintento(async () => 1, { intentos: 0 }), RangeError);
 });
 
-test('conReintento espera al menos un minuto si el choque fue en BigQuery, como pide su documentación', async () => {
-  const correr = async (azar, mas) => {
-    const esperas = [];
-    await assert.rejects(conReintento(async () => { throw new ErrorVersion(['Norte'], 'concurrencia'); },
-      { intentos: 3, esperar: async (ms) => { esperas.push(ms); }, azar: () => azar, ...mas }), ErrorVersion);
-    return esperas;
-  };
-  assert.deepEqual(await correr(0), [60_000, 120_000]);
-  assert.ok((await correr(0.99))[0] > 60_000);
-  assert.deepEqual(await correr(0, { esperaConcurrencia: 10 }), [10, 20]);
+// Corre conReintento con un reloj de mentira: cada vuelta tarda `tarda` ms y siempre choca.
+async function agotar({ motivo, azar = 0, tarda = 0, ...opciones }) {
+  let hora = 1_000_000;
+  const esperas = [];
+  const inicios = [];
+  let ultimo;
+  await assert.rejects(conReintento(async () => {
+    inicios.push(hora - 1_000_000);
+    hora += tarda;
+    ultimo = new ErrorVersion([`v${inicios.length}`], motivo);
+    throw ultimo;
+  }, { ahora: () => hora, esperar: async (ms) => { esperas.push(ms); hora += ms; }, azar: () => azar, ...opciones }),
+  (e) => e === ultimo && e.motivo === motivo);
+  return { esperas, inicios, total: hora - 1_000_000 };
+}
+
+test('conReintento ante un choque en BigQuery espera desde 1 s, creciendo, con azar y hasta 8 s', async () => {
+  assert.deepEqual((await agotar({ motivo: 'concurrencia' })).esperas, [1000, 2000, 4000, 5333]);
+  assert.deepEqual((await agotar({ motivo: 'concurrencia', azar: 0.5 })).esperas, [1250, 2500, 5000, 6667]);
+  const largo = await agotar({ motivo: 'concurrencia', azar: 0.9999, intentos: 50, plazo: 600_000 });
+  assert.ok(Math.max(...largo.esperas) <= 8000);
+  assert.deepEqual((await agotar({ motivo: 'version' })).esperas, [200, 400, 800, 1600]);
+});
+
+test('conReintento no empieza otra vuelta pasados los 30 s, y tira el último ErrorVersion', async () => {
+  for (const motivo of ['concurrencia', 'version']) {
+    const r = await agotar({ motivo, azar: 0.5, tarda: 3000, intentos: 100 });
+    assert.ok(r.inicios.length > 3 && r.inicios.at(-1) < 30_000, motivo);
+    // Si la próxima vuelta ya no entra en el plazo, no hace esperar de más.
+    assert.equal(r.esperas.length, r.inicios.length - 1);
+    // Una sola vuelta que se comió todo el plazo no se repite.
+    assert.equal((await agotar({ motivo, tarda: 30_000 })).inicios.length, 1);
+  }
+});
+
+test('conReintento tampoco sigue si la espera duró más de lo pedido y se pasó del plazo', async () => {
+  let hora = 0;
+  let veces = 0;
+  await assert.rejects(conReintento(async () => { veces += 1; throw new ErrorVersion(['Norte'], 'concurrencia'); },
+    { ahora: () => hora, esperar: async () => { hora += 60_000; } }), ErrorVersion);
+  assert.equal(veces, 1);
 });
 
 // --- modo local y dataset de prueba -------------------------------------------

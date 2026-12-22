@@ -325,21 +325,34 @@ function crearCola() {
 
 const dormir = (ms) => new Promise((listo) => { setTimeout(listo, ms); });
 
-// Corre `fn` hasta `intentos` veces mientras dé ErrorVersion. `fn` tiene que releer
-// y fusionar cada vez. La espera se duplica en cada vuelta, más un resto al azar.
-// Cuando el choque lo detecta BigQuery, su documentación pide esperar al menos 60
-// segundos antes del primer reintento, porque puede tardar en soltar la tabla.
+// Corre `fn` hasta `intentos` veces mientras dé ErrorVersion, sin empezar otra vuelta
+// pasado el `plazo`. `fn` tiene que releer y fusionar cada vez. La espera se duplica
+// en cada vuelta, más un resto al azar, y nunca pasa de `tope`. Al final tira el
+// último ErrorVersion: con `motivo` 'concurrencia' no se guardó nada, y se puede
+// volver a guardar con el mismo id.
+//
+// Google recomienda esperar al menos 60 segundos antes de reintentar una transacción
+// cancelada por otra, porque puede tardar unos segundos en soltar la tabla:
+// https://docs.cloud.google.com/bigquery/docs/transactions#transaction_concurrency
+// Acá se espera menos a propósito: hay una persona mirando la pantalla, y dos
+// servidores a la vez solo hay un momento, al publicar una versión nueva.
 async function conReintento(fn, {
-  intentos = 5, espera = 200, esperaConcurrencia = 60_000, esperar = dormir, azar = Math.random,
+  intentos = 5, plazo = 30_000, espera = 200, esperaConcurrencia = 1000, tope = 8000,
+  esperar = dormir, azar = Math.random, ahora = () => performance.now(),
 } = {}) {
   if (!Number.isInteger(intentos) || intentos < 1) throw new RangeError('intentos tiene que ser 1 o más');
+  const inicio = ahora();
   for (let vuelta = 0; ; vuelta += 1) {
     try {
       return await fn();
     } catch (error) {
       if (!(error instanceof ErrorVersion) || vuelta + 1 >= intentos) throw error;
       const minima = error.motivo === 'concurrencia' ? esperaConcurrencia : espera;
-      await esperar(Math.round(minima * 2 ** vuelta * (1 + azar() / 2)));
+      // El azar suma hasta la mitad: se recorta antes para que siga habiendo azar en el tope.
+      const pausa = Math.round(Math.min(minima * 2 ** vuelta, tope / 1.5) * (1 + azar() / 2));
+      if (ahora() - inicio + pausa >= plazo) throw error;
+      await esperar(pausa);
+      if (ahora() - inicio >= plazo) throw error; // la espera pudo durar más de lo pedido
     }
   }
 }
