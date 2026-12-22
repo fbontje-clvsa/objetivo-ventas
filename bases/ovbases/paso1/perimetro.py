@@ -18,7 +18,8 @@ def excluido(linea: str, sublinea: str) -> bool:
 
 
 def excluir(df: pd.DataFrame) -> pd.DataFrame:
-    return df[[not excluido(l, s) for l, s in zip(df["linea"], df["sublinea"])]]
+    dentro = [not excluido(l, s) for l, s in zip(df["linea"], df["sublinea"])]
+    return df[pd.Series(dentro, index=df.index, dtype=bool)]
 
 
 def nombre_linea(linea: str) -> str:
