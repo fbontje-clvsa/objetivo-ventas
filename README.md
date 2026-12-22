@@ -16,6 +16,16 @@ y guardar todo en BigQuery.
 
 La configuración va en variables de entorno; están explicadas en `.env.example`.
 
+## Probar en esta computadora
+
+```sh
+cd app && npm install && npm run local
+```
+
+Abre en <http://127.0.0.1:8080>, con datos inventados que se pierden al cerrar.
+Quién entra se elige con `OV_USUARIO_LOCAL` y el puerto con `PORT`; al arrancar
+muestra las personas disponibles.
+
 ## Pruebas
 
 ```sh
