@@ -2,6 +2,7 @@
 // memoria. No va en la imagen de la nube. Quién entra se elige con OV_USUARIO_LOCAL.
 const { crearMemoria } = require('../src/almacen/memoria');
 const { arrancar } = require('../src/inicio');
+const { sembrarPaso1 } = require('./datos_paso1');
 
 const CICLO = '2028';
 const SUCURSALES = ['Rosario', 'Salta', 'Río Cuarto', 'GBA'];
@@ -15,6 +16,7 @@ const PERSONAS = {
   ]],
   'dani@example.com': ['solo Grandes Clientes', [['gc', 'cargar']]],
   'fede@example.com': ['solo Paso 1', [['paso1', 'cargar']]],
+  'gabi@example.com': ['Paso 1, solo mirar', [['paso1', 'ver']]],
   'nadie@example.com': ['sin accesos', []],
 };
 
@@ -31,6 +33,9 @@ async function main() {
     ciclo: Number(process.env.OV_CICLO), id: 'datos-de-prueba', usuario: 'prueba@example.com', accion: 'prueba', filas: { accesos },
   });
 
+  await sembrarPaso1(almacen, Number(process.env.OV_CICLO));
+
+  // Los métodos de la API los pone inicio.js: son los mismos que en la nube.
   const config = await arrancar({ almacen, servicios: { sucursales: async () => SUCURSALES } });
   if (!config) return;
   console.log(`http://127.0.0.1:${config.puerto}  entra ${config.usuarioLocal}\nPersonas (OV_USUARIO_LOCAL):`);
