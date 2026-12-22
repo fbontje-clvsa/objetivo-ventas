@@ -143,6 +143,7 @@ CREATE TABLE IF NOT EXISTS `${DATASET}.paso1_resultado` (
   foto STRING NOT NULL,
   clave STRING NOT NULL,
   kg FLOAT64,
+  detalle STRING OPTIONS(description='JSON con los datos del rubro en esa foto, para compararla con la carga actual'),
   id_guardado STRING NOT NULL OPTIONS(description='Identificador del guardado'),
   usuario STRING NOT NULL OPTIONS(description='Mail de quien guardó'),
   fecha TIMESTAMP NOT NULL OPTIONS(description='Momento del guardado, uno solo por guardado')

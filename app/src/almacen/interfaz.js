@@ -111,7 +111,7 @@ const TABLAS = Object.freeze({
     ultima('ciclo', 'nivel', 'clave')),
   paso1_nuevos: tabla(`ciclo INT64!, clave STRING!, linea STRING, sublinea STRING, rubro STRING, id_rubro STRING, mn_est FLOAT64, activo BOOL, ${CARGA}`,
     ultima('ciclo', 'clave')),
-  paso1_resultado: tabla(`ciclo INT64!, foto STRING!, clave STRING!, kg FLOAT64, ${CARGA}`, ultima('ciclo', 'foto', 'clave')),
+  paso1_resultado: tabla(`ciclo INT64!, foto STRING!, clave STRING!, kg FLOAT64, detalle STRING, ${CARGA}`, ultima('ciclo', 'foto', 'clave')),
   paso2_cargas: tabla(CELDA, ultima('ciclo', 'vista', 'clave')),
   paso2_reajustes: tabla(CELDA, ultima('ciclo', 'vista', 'clave')),
   paso2_resumen: tabla(`ciclo INT64!, vista STRING!, datos JSON, ${CARGA}`, ultima('ciclo', 'vista')),

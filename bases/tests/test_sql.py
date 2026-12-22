@@ -31,7 +31,7 @@ TABLAS = {
     "referencias": f"nombre version fila datos {CARGA}",
     "paso1_cargas": f"nivel clave base modo valor mn_manual borrado {CARGA}",
     "paso1_nuevos": f"clave linea sublinea rubro id_rubro mn_est activo {CARGA}",
-    "paso1_resultado": f"foto clave kg {CARGA}",
+    "paso1_resultado": f"foto clave kg detalle {CARGA}",
     "paso2_cargas": f"vista clave modo valor comentario agregado borrado {CARGA}",
     "paso2_reajustes": f"vista clave modo valor comentario agregado borrado {CARGA}",
     "paso2_resumen": f"vista datos {CARGA}",
