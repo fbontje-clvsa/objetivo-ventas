@@ -227,7 +227,7 @@ function crearPaso1({ almacen, reintento }) {
 
   // Suma lo que mandó la pantalla a lo que hay guardado ahora. Solo cambian los campos tocados.
   function fusionar(estado, pedido) {
-    const { cambios, carga, altas, omitidos, dormidas } = ponerAlDia(pedido, estado);
+    const { cambios, carga, altas, omitidos, dormidas, origen } = ponerAlDia(pedido, estado);
     const deNuevo = (n, mas) => ({ nivel: 'rubro', clave: n.clave, anterior: null, ...mas });
     const guardado = (clave) => estado.cargas.find((c) => c.nivel === 'rubro' && c.clave === clave)?.valor;
     const kilos = (clave) => carga.find((c) => c.nivel === 'rubro' && c.clave === clave).valor;
@@ -279,7 +279,12 @@ function crearPaso1({ almacen, reintento }) {
     }
     return {
       filas: { paso1_cargas: [...filas.values()], paso1_nuevos: altas.map((n) => ({ ...n, id_rubro: oNulo(n.id_rubro), activo: true })) },
-      registro, conflictos: r.conflictos, omitidos: omitidos.length,
+      registro, omitidos: omitidos.length,
+      // Con la clave de hoy y, si la página mandó otra, también esa: así reconoce lo que había cargado.
+      conflictos: r.conflictos.map((c) => {
+        const enviada = origen.get(llave(c)) ?? c.clave;
+        return enviada === c.clave ? c : { ...c, enviada };
+      }),
     };
   }
 

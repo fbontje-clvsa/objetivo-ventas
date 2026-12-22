@@ -1156,8 +1156,8 @@
     if (!editable) { if (campo === 'mnManual' && f.mn !== null) td.textContent = OV.fmtNum(f.mn, 0); return td; }
     const carga = f.carga;
     if (estado.soloLectura) return celdaLectura(td, f, campo, carga);
-    const par = OV.parDe(carga);
     const nombrar = que => ({ 'aria-label': que + ' de ' + f.nombre, 'data-foco': campo + '|' + f.nivel + '|' + f.clave });
+    // Las listas cambian la fila como está hoy: puede haber un valor recién confirmado que todavía no se redibujó.
     if (campo === 'base') {
       const s = el('select', Object.assign(nombrar('Base'), { class: carga.base ? 'propio' : '',
         onchange: ev => cambiar(nivelCarga, f.clave, 'base', OV.baseDeTexto(estado.modelo, ev.target.value)) }),
@@ -1166,7 +1166,7 @@
       td.appendChild(s);
     } else if (campo === 'modo') {
       if (f.nivel !== 'rubro') { td.textContent = '%'; td.classList.add('muted'); return td; }
-      const s = el('select', Object.assign(nombrar('Modo'), { class: carga.modo ? 'propio' : '', onchange: ev => cambiar(nivelCarga, f.clave, 'modo', ev.target.value, par) }),
+      const s = el('select', Object.assign(nombrar('Modo'), { class: carga.modo ? 'propio' : '', onchange: ev => cambiar(nivelCarga, f.clave, 'modo', ev.target.value) }),
         estado.modelo.modos.map(m => el('option', { value: m, text: m })));
       s.value = carga.modo || '%';
       td.appendChild(s);
@@ -1176,7 +1176,11 @@
       const inp = el('input', Object.assign(nombrar('Valor'), { class: propio ? 'propio' : '', placeholder: f.nivel === 'rubro' && !esKg && f.valorEf !== null ? pctEntrada(f.valorEf) : (esKg ? 'kg' : '%'),
         value: propio ? (esKg ? String(carga.valor).replace('.', ',') : pctEntrada(carga.valor)) : '' }));
       inp.title = esKg ? `Kilos ${T.ciclo}` : 'Porcentaje sobre la base (5 = 5 %)';
-      confirmarConTeclado(inp, campo, par, (v, visto) => cambiar(nivelCarga, f.clave, 'valor', visto.modo === 'kg' ? numDesdeInput(v) : pctSalida(v), visto));
+      confirmarConTeclado(inp, campo, OV.parDe(carga), (v, visto) => {
+        const enKg = visto.modo === 'kg', cruzada = OV.unidadCruzada(v, enKg, f.nivel);
+        if (cruzada) { toast(cruzada, true); trasCambio(); return; }
+        cambiar(nivelCarga, f.clave, 'valor', enKg ? numDesdeInput(v) : pctSalida(v), visto);
+      });
       td.appendChild(inp);
     } else if (campo === 'mnManual') {
       if (f.nivel !== 'rubro') { td.textContent = f.mn === null ? '' : OV.fmtNum(f.mn, 0); td.classList.remove('edit'); td.classList.add('num'); return td; }
@@ -1354,12 +1358,14 @@
     const quien = c => (c.usuario === estado.usuario ? 'vos, en otra ventana' : c.usuario || 'otra persona');        // de lo que se borró no queda quién fue
     const filas = [];
     porFila((res && res.conflictos) || []).forEach(cs => {
-      const k = deFila(cs[0]), queda = estado.guardada.get(k) || {}, donde = nombreClave(cs[0].nivel, cs[0].clave);     // lo guardado, no lo que se siguió cargando
-      const propio = (c, campo, v) => (!c.usuario || c.usuario === estado.usuario) && (estado.inciertos.get(k + '|' + campo) || new Set()).has(nulo(v));
+      // `enviada`: la clave como la mandó la página, si el rubro cambió de nombre en el medio
+      const enviada = deFila({ nivel: cs[0].nivel, clave: cs[0].enviada || cs[0].clave });
+      const queda = estado.guardada.get(deFila(cs[0])) || {}, donde = nombreClave(cs[0].nivel, cs[0].clave);     // lo guardado, no lo que se siguió cargando
+      const propio = (c, campo, v) => (!c.usuario || c.usuario === estado.usuario) && (estado.inciertos.get(enviada + '|' + campo) || new Set()).has(nulo(v));
       const delPar = cs.filter(c => c.campo === 'modo' || c.campo === 'valor');
       if (delPar.length) {
         // lo que no vino como conflicto estaba como se veía
-        const primero = enviados.find(c => deFila(c) === k && c.visto);
+        const primero = enviados.find(c => deFila(c) === enviada && c.visto);
         const habia = Object.assign({}, primero ? primero.visto : OV.parDe(queda));
         delPar.forEach(c => { habia[c.campo] = c.enHoja; });
         const quedo = OV.parDe(queda), cambioUnidad = habia.valor !== null && quedo.valor !== null && (habia.modo === 'kg') !== (quedo.modo === 'kg');

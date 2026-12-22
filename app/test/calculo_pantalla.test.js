@@ -218,3 +218,16 @@ test('un cambio de modo o valor lleva el par que se vio y el que queda; al repon
   const pct = OV.aplicarCambio(modelo(2028, { carga: [fila('rubro', A, { valor: 0.05 })] }), { nivel: 'rubro', clave: A, campo: 'valor', valor: 0.06 });
   assert.deepEqual(OV.fusionarCarga([fila('rubro', A, { modo: '%', valor: 0.05 })], [pct.log], OV.filasCarga(pct.modelo)).conflictos, []);
 });
+
+test('importar: un texto en la otra unidad no se aplica, con el mismo motivo que en la pantalla', () => {
+  const m = modelo(2028, { carga: [fila('rubro', A, { modo: 'kg', valor: 5 })] });
+  const leer = (mo, modo, valor) => OV.diffImportacion(mo, [{ nivel: 'rubro', clave: A, base: '', modo, valor }], []);
+  const igual = leer(m, 'kg', '5%');
+  assert.deepEqual([igual.cambios, igual.noAplicadas.map((x) => [x.campo, x.valor, x.motivo])],
+    [[], [['valor', '5%', 'Esta celda está en kilos. Para cargar un porcentaje, cambiá el Modo.']]], 'aunque el número sea el que había');
+  const kilos = leer(modelo(), '', '1500 kg');
+  assert.deepEqual([kilos.cambios, kilos.noAplicadas.map((x) => x.motivo)], [[], ['Esta celda está en %. Para cargar kilos, cambiá el Modo.']]);
+  assert.equal(leer(modelo(), '', 'abc').noAplicadas[0].motivo, 'No es un número.');
+  const n = OV.diffImportacion(modelo(), [], [{ linea: 'L1', sublinea: 'S1', rubro: 'N', kg_2027: '5%' }]);
+  assert.deepEqual([n.nuevos, n.noAplicadas.map((x) => [x.valor, x.motivo])], [[], [['5%', 'Los kilos están escritos como porcentaje.']]]);
+});

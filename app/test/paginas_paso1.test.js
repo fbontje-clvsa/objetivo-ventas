@@ -516,6 +516,78 @@ test('importar sobre una fila que otra persona pasó a kilos: queda el % del Exc
   assert.match(p.texto('#avisos'), /pasó de kilos a %1\.500 kgcaro@example\.com25 %/);
 });
 
+// Se escribe en una celda y se aprieta una lista de la misma fila: la celda se confirma con el botón apretado, la fila
+// todavía no se redibuja y la lista cambia sin que llegue el aviso de que se soltó.
+for (const { caso, clave, escribe, elige, queda } of [
+  { caso: 'valor vacío y Modo kg', clave: R02, escribe: ['valor', '15'], elige: ['modo', 'kg'], queda: { modo: 'kg', valor: 0.15 } },
+  { caso: 'valor en kilos y Modo %', clave: R01, escribe: ['valor', '4.100'], elige: ['modo', '%'], queda: { modo: '%', valor: 4100 } },
+  { caso: 'valor y Base', clave: R02, escribe: ['valor', '15'], elige: ['base', 'PM 2027'], queda: { base: 'PM 2026', valor: 0.15 } },
+  { caso: 'margen y Modo', clave: R01, escribe: ['mnManual', '999'], elige: ['modo', '%'], queda: { modo: '%', valor: 4000, mnManual: 999 } },
+  { caso: 'margen y Base', clave: R01, escribe: ['mnManual', '999'], elige: ['base', 'PM 2027'], queda: { base: 'PM 2026', modo: 'kg', valor: 4000, mnManual: 999 } },
+]) {
+  test(`escribir y elegir enseguida en la misma fila no pierde lo escrito: ${caso}`, async (t) => {
+    const sitio = await levantar(t);
+    const p = await abrir(sitio);
+    await p.listo();
+    const lista = p.celda(elige[0], 'rubro', clave);
+    lista.dispatchEvent(new p.w.Event('pointerdown', { bubbles: true }));
+    p.poner(escribe[0], 'rubro', clave, escribe[1]);
+    assert.equal(p.celda(elige[0], 'rubro', clave), lista, 'todavía no se redibujó');
+    lista.value = elige[1];
+    lista.dispatchEvent(new p.w.Event('change', { bubbles: true }));
+    await p.guardar();
+    const lee = await abrir(sitio, 'gabi@example.com');
+    await lee.listo();
+    const { base = '', modo = '', valor = null, mnManual = null } = lee.w.APP.estado.modelo.carga.get(`rubro\u0001${clave}`) || {};
+    assert.deepEqual({ base, modo, valor, mnManual }, { base: '', modo: '', valor: null, mnManual: null, ...queda });
+    assert.equal(p.texto('#avisos'), '');
+  });
+}
+
+test('conflicto en un rubro que cambió de nombre: "Tenía" dice los kilos que había', async (t) => {
+  const [viejo, nuevo] = [R02, 'ALFA|ALFA UNO|PRODUCTO NARANJA 02'];
+  const sitio = await levantar(t);
+  const [p, caro] = [await abrir(sitio), await abrir(sitio, 'caro@example.com')];
+  await p.listo();
+  p.poner('modo', 'rubro', viejo, 'kg');
+  p.poner('valor', 'rubro', viejo, '4.000');
+  await p.guardar();
+  p.poner('modo', 'rubro', viejo, '%');
+  p.poner('valor', 'rubro', viejo, '5');
+  const { almacen, ciclo } = sitio;
+  const partes = (await almacen.leer('bases_paso1', { ciclo, version: 2 })).map(({ vista, parte, json: texto }) => {
+    const filas = JSON.parse(texto.replaceAll('PRODUCTO ROJO 02', 'PRODUCTO NARANJA 02'));
+    if (parte === 'equivalencias') filas.push({ tipo: 'rubro', desde: viejo, hasta: nuevo });
+    return { version: 3, vista, parte, json: JSON.stringify(filas) };
+  });
+  await almacen.commit({
+    ciclo, id: 'prueba-otro-nombre', usuario: 'prueba@example.com', accion: 'prueba', versiones: { BASES: (await almacen.versiones(ciclo)).BASES },
+    filas: { bases_versiones: [{ paso: 1, version: 2, estado: 'lista' }, { paso: 1, version: 3, estado: 'activa' }], bases_paso1: partes },
+  });
+  await caro.w.APP.init();
+  await caro.listo();
+  caro.poner('valor', 'rubro', nuevo, '4.500');
+  await caro.guardar();
+  await p.guardar();
+  assert.match(p.texto('#avisos'), /PRODUCTO NARANJA 02Valor: pasó de kilos a %4\.500 kgcaro@example\.com5 %/);
+});
+
+test('un % en una celda de kilos, o kilos en una de %, no se toma y se dice por qué', async (t) => {
+  const p = await abrir(await levantar(t));
+  await p.listo();
+  for (const [nivel, clave, texto, aviso, sigue] of [
+    ['rubro', R01, '5%', /Esta celda está en kilos\. Para cargar un porcentaje, cambiá el Modo\./, '4000'],
+    ['rubro', AZUL07, '1500 kg', /Esta celda está en %\. Para cargar kilos, cambiá el Modo\./, '12'],
+    ['linea', 'BETA', '1500 kg', /Esta celda está en %\. Los kilos se cargan por rubro\./, '5'],
+  ]) {
+    p.poner('valor', nivel, clave, texto);
+    assert.match(p.texto('body'), aviso);
+    assert.equal(p.celda('valor', nivel, clave).value, sigue);
+  }
+  assert.doesNotMatch(p.texto('body'), /No entendí/);
+  assert.equal(p.w.OV_PENDIENTES(), 0);
+});
+
 test('cambiar de ventana no confirma lo que está a medio escribir', async (t) => {
   const p = await abrir(await levantar(t));
   await p.listo();

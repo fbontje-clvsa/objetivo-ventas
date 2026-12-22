@@ -87,7 +87,8 @@ function rechazar(problemas) {
 }
 
 // Pasa un pedido (el de leerPedido) a las claves de hoy y controla que todas puedan recibir
-// carga. Devuelve {cambios, carga, altas, omitidos, dormidas}; `omitidos` son los rubros nuevos
+// carga. Devuelve {cambios, carga, altas, omitidos, dormidas, origen}; `origen` dice con qué clave mandó
+// la página cada llave de hoy, `omitidos` son los rubros nuevos
 // que ya había agregado alguien, y `dormidas` las cargas de cuando un rubro que se relanza
 // estaba en las bases: hoy no cuentan, pero si volviera le ganarían a la del relanzamiento.
 function ponerAlDia({ cambios, carga, nuevos }, { claves, bases, cargas }) {
@@ -139,7 +140,7 @@ function ponerAlDia({ cambios, carga, nuevos }, { claves, bases, cargas }) {
   rechazar([...new Map(problemas.map((p) => [llave(p), p])).values()]);
 
   const alDia = (x) => ({ ...x, clave: traducidas.get(llave(x)) });
-  return { cambios: cambios.map(alDia), carga: carga.map(alDia), altas, omitidos, dormidas };
+  return { cambios: cambios.map(alDia), carga: carga.map(alDia), altas, omitidos, dormidas, origen };
 }
 
 module.exports = { crearClaves, ponerAlDia, llave };

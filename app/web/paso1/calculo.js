@@ -567,6 +567,13 @@
     const n = parseEntrada(v);
     return n !== null && enPct ? n / 100 : n;
   }
+  /** Por qué no se toma un texto escrito en la otra unidad ("5%" donde van kilos, "1500 kg" donde va un %); '' si no es el caso. */
+  function unidadCruzada(texto, enKg, nivel) {
+    if (typeof texto !== 'string') return '';
+    if (enKg) return texto.includes('%') ? 'Esta celda está en kilos. Para cargar un porcentaje, cambiá el Modo.' : '';
+    if (!/^[-\d.,\s]*\d\s*(kgs?|kilos?)\.?\s*$/i.test(texto)) return '';
+    return 'Esta celda está en %. ' + (nivel === 'rubro' ? 'Para cargar kilos, cambiá el Modo.' : 'Los kilos se cargan por rubro.');
+  }
   /** `enPorcentaje`: la celda de Valor tiene formato de %, y ahí Excel divide por 100 lo que se escribe. */
   function diffImportacion(modelo, celdas, nuevosExcel) {
     const cambios = [], ignoradas = [], noAplicadas = [];
@@ -597,17 +604,16 @@
       const malModo = kgAfuera || (nuevoModo !== '' && !MODOS.includes(nuevoModo)), malValor = !sinValor && nuevoValor === null;
       if (malModo || malValor) {
         if (malModo) no('modo', c.modo, kgAfuera ? 'Los kilos se cargan solo por rubro.' : 'El modo tiene que ser % o kg.');
-        if (malValor) no('valor', c.valor, 'No es un número.');
+        if (malValor) no('valor', c.valor, unidadCruzada(c.valor, enKg, nivel) || 'No es un número.');
         else if (nuevoValor !== valorAct) no('valor', c.valor, 'Va junto con el modo, que no se pudo usar.');
         return;
       }
       const modoAct = act.modo || '';
-      const textoPct = typeof c.valor === 'string' && c.valor.includes('%');
-      if (enKg && !sinValor && nuevoValor !== valorAct && (textoPct || (c.enPorcentaje && typeof c.valor === 'number'))) {
+      const textoPct = unidadCruzada(c.valor, enKg, nivel);
+      if (enKg && !sinValor && (textoPct || (nuevoValor !== valorAct && c.enPorcentaje && typeof c.valor === 'number'))) {
         if (nuevoModo !== modoAct) no('modo', c.modo, 'Va junto con el valor, que no se pudo usar.');
         no('valor', textoPct ? c.valor : String(Math.round(c.valor * 1e6) / 1e4).replace('.', ',') + '%', textoPct
-          ? 'El modo es kg y el valor está escrito como porcentaje.'
-          : 'El modo es kg pero la celda tiene formato de porcentaje, y Excel divide por 100 lo que se escribe ahí. Cambiá el formato de la celda a Número y escribí los kilos de nuevo.');
+          || 'El modo es kg pero la celda tiene formato de porcentaje, y Excel divide por 100 lo que se escribe ahí. Cambiá el formato de la celda a Número y escribí los kilos de nuevo.');
         return;
       }
       if (nivel === 'rubro' && nuevoModo !== modoAct && !(nuevoValor === null && valorAct === null) && (nuevoModo === 'kg' || modoAct === 'kg')) {
@@ -633,6 +639,7 @@
       }
       if (rubroEnBases(modelo, linea, sublinea, rubro)) { no('Ya está en las bases: cargá sus kilos en su fila.'); return; }
       if (nuevos.some(x => claveNuevo(x.linea, x.sublinea, x.rubro) === clave)) { no('Está dos veces en la hoja Nuevos: vale la primera.'); return; }
+      if (unidadCruzada(n.kg_2027, true)) { no('Los kilos están escritos como porcentaje.'); return; }
       if (kg === null) { no('Faltan los kilos.'); return; }
       if (mn === null && str(n.mn) !== '') noAplicadas.push({ nivel: 'rubro', clave: [linea, sublinea, rubro].join('|'), campo: 'mnManual', valor: n.mn, motivo: 'No es un número: el rubro se agrega sin margen.' });
       nuevos.push({ linea, sublinea, rubro, idRubro: str(n.id_rubro), kg, mn });
@@ -908,7 +915,7 @@
   return {
     BASES, MODOS, NIVELES, CLAVE_GENERAL, CLAVE_TOTAL, COLS_EXCEL: COLS, COL: C,
     parseNum, parseEntrada, fmtKg, fmtPct, fmtNum, armarModelo, calcular, aplicarCambio, filasCarga, agregarNuevo, diffImportacion,
-    textoBase, textosBases, baseDeTexto, rubroEnBases, hojaExcel, hojaEspejo, filasAdmCom, filasResultado, fusionarCarga, reponerCambios, conVisto, parDe, mismoPar, claveNuevo, getCarga, claveCarga,
+    textoBase, textosBases, baseDeTexto, rubroEnBases, hojaExcel, hojaEspejo, filasAdmCom, filasResultado, fusionarCarga, reponerCambios, unidadCruzada, conVisto, parDe, mismoPar, claveNuevo, getCarga, claveCarga,
     METRICAS, ANIOS_SERIE, COLS_DATOS, valorMetrica, serieAnual, comparativo, clavesLanzar, COLS_ANTERIOR, EFECTOS,
   };
 }));
