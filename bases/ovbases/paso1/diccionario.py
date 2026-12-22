@@ -68,7 +68,7 @@ def ids_bigquery(*cuadros: pd.DataFrame) -> dict[tuple, int]:
 
 
 def identificar(rubros: pd.DataFrame, dic: Diccionario, ids: dict[tuple, int]) -> pd.DataFrame:
-    """Agrega id_rubro, nombre_sac y en_dic."""
+    """Agrega id_rubro, nombre_sac, en_dic e id_dic (si el ID sale del diccionario)."""
     out = rubros.copy()
     claves = list(out[KEYS].itertuples(index=False, name=None))
     fichas = [dic.buscar(k) for k in claves]
@@ -76,6 +76,7 @@ def identificar(rubros: pd.DataFrame, dic: Diccionario, ids: dict[tuple, int]) -
                                 for k, f in zip(claves, fichas)], dtype="Int64")
     out["nombre_sac"] = [f.nombre_sac if f else k[2] for k, f in zip(claves, fichas)]
     out["en_dic"] = [f is not None for f in fichas]
+    out["id_dic"] = [f is not None and f.id_rubro is not None for f in fichas]
     return out
 
 

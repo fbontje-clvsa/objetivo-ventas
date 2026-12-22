@@ -1,5 +1,6 @@
 """Lectura de BigQuery. El cliente lo crea quien llama; acá no hay credenciales ni proyectos."""
 
+import datetime
 import os
 from pathlib import Path
 
@@ -29,7 +30,7 @@ def datos_de_entorno() -> str:
 
 def consultar(cliente, sql: str, parametros: dict) -> pd.DataFrame:
     from google.cloud import bigquery
-    tipos = {int: "INT64", str: "STRING"}
+    tipos = {int: "INT64", str: "STRING", datetime.date: "DATE"}
     config = bigquery.QueryJobConfig(query_parameters=[
         bigquery.ScalarQueryParameter(n, tipos[type(v)], v) for n, v in parametros.items()])
     # Sin la API de Storage: la cuenta no tiene ese permiso.

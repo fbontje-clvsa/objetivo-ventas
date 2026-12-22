@@ -5,12 +5,16 @@ Avisos, por tipo:
   dic_vacio, dic_duplicado
   equivalencia_sin_destino la clave nueva no existe en los datos ni en el diccionario
   equivalencia_sin_uso     la clave vieja no aparece en los datos
+  equivalencia_excluida    la clave vieja está en una línea o sublínea excluida: no entra
+  equivalencia_a_excluida  la clave nueva está en una excluida: sus kilos salen del objetivo
   posible_equivalencia     rubro sin venta este año que se llama como otro que sí vende
   pm_excel_sin_rubro, pm_excel_mes_ausente, pm_excel_id_repetido
   activo_sin_margen, activo_sin_ratio, margen_sin_rubro
-  sin_jerarquia            venta sin línea en BigQuery: queda fuera del objetivo
-  mes_abierto_afuera       el mes abierto tiene proyección y no se incluyó (uno por mercado)
-  cierre_distinto          los datos sugieren otro mes de cierre
+  sin_jerarquia            venta o PM sin línea en BigQuery: queda fuera del objetivo
+  mes_abierto_afuera       venta del mes abierto que no entra, por mercado
+  venta_posterior          venta de meses más nuevos que el abierto, por mercado y mes
+  cierre_distinto          los datos sugieren otro mes de cierre. Sus kilos son la suma de los
+                           dos anteriores
 """
 
 import json
@@ -20,7 +24,8 @@ import pandas as pd
 
 from ..ciclo import Ciclo
 from .avisos import Avisos
-from .config import (BASES, COLS_ANUAL, COLS_DATOS, COLS_LISTAS, COLS_MARGEN, COLS_ME, COLS_SERIE, KEYS, MODOS)
+from .config import (BASES, CANAL_EXPORT, COLS_ANUAL, COLS_DATOS, COLS_LISTAS, COLS_MARGEN, COLS_ME, COLS_SERIE,
+                     KEYS, MODOS)
 from .diccionario import Diccionario, identificar, ids_bigquery, ordenar
 from .equivalencias import (Equivalencias, actuales_de, aplicar, candidatos, claves_de, emparejar, mapa_automatico,
                             normalizar)
@@ -44,15 +49,24 @@ def armar_paso1(ext: dict[str, pd.DataFrame], refs: dict[str, pd.DataFrame], cic
     """Las tablas de PARTES. De `refs` usa dic_rubros, equivalencias y pm_excel; pueden faltar.
 
     El mercado externo sale de las filas de canal 50 de ventas y metas, no de ext["me"].
-    `incluir_mes_abierto` vale para los dos mercados: ver metricas._kilos.
+    Con `incluir_mes_abierto`, si el mes abierto tiene proyección en algún mercado entra en los
+    dos como real + proyectado, y el PM arranca después.
     """
     avisos = Avisos()
     equiv = Equivalencias.leer(refs.get("equivalencias"))
     dic = Diccionario.leer(refs.get("dic_rubros"), equiv, avisos)
     excel = leer_pm_excel(refs.get("pm_excel"))
     todas, metas, margen = (_preparar(ext, n) for n in COLUMNAS_EXT)
+    # el Excel reemplaza al PM de BigQuery: de ese mercado no hay nada que avisar
+    vigentes = metas[pd.Series([("ME" if c == CANAL_EXPORT else "MI") not in excel for c in metas["canal"]],
+                               index=metas.index, dtype=bool)]
+    _avisar_excluidos(equiv, todas, vigentes, ciclo, avisos)
+    todas, metas, margen = (excluir(d) for d in (todas, metas, margen))
     _avisar_equivalencias(equiv, dic, (todas, metas, margen), avisos)
-    todas, metas, margen = (aplicar(d, equiv.destino) for d in (todas, metas, margen))
+    # primero se suma cada rubro de BigQuery y después se mira el pronóstico, igual que en margen_rubro_mes
+    margen = margen_rubro_mes(margen)
+    todas, metas, margen = (excluir(aplicar(d, equiv.destino)) for d in (todas, metas, margen))
+    abierto = mes_proyectado(todas, ciclo) if incluir_mes_abierto else None
 
     # mercado interno; la regla automática mira solo su venta
     ventas = mercado_interno(todas)
@@ -63,37 +77,35 @@ def armar_paso1(ext: dict[str, pd.DataFrame], refs: dict[str, pd.DataFrame], cic
     ids = ids_bigquery(todas, metas)
     del_dic = {}
     for k, ficha in sorted(dic.fichas.items()):
-        if ficha.id_rubro is not None and not excluido(*k[:2]):
-            del_dic.setdefault(ficha.id_rubro, mapa.get(k, k))
+        actual = equiv.destino(k)
+        if ficha.id_rubro is not None and not excluido(*actual[:2]):
+            del_dic.setdefault(ficha.id_rubro, mapa.get(actual, actual))
     if "MI" in excel:
         rubros = _rubros(dic, ids, ventas[ventas["periodo"] >= f"{ciclo.anios_hist[0]}01"],
                          pm[pm["periodo"] > ciclo.per_cierre])
-        pm = reemplazar_pm(pm, excel["MI"], rubros, del_dic, ciclo, "MI", avisos)
+        pm = reemplazar_pm(pm, excel["MI"], rubros, actuales, del_dic, ciclo, "MI", avisos)
 
     def ubicar(df, filas):
         """Lo que no es fila va al rubro que vende con el mismo nombre, si hay uno solo."""
         return aplicar(df, {**emparejar(claves_de(df) - filas, actuales), **mapa}.get)
 
-    filas = claves_de(tabla_rubro(ventas, pm, margen, ciclo, incluir_mes_abierto))        # el margen no suma filas
+    filas = claves_de(tabla_rubro(ventas, pm, margen, ciclo, abierto))        # el margen no suma filas
     margen = ubicar(margen, filas)
-    tabla = identificar(tabla_rubro(ventas, pm, margen, ciclo, incluir_mes_abierto), dic, ids)
+    tabla = identificar(tabla_rubro(ventas, pm, margen, ciclo, abierto), dic, ids)
     tabla["linea_larga"] = tabla["linea"].map(nombre_linea)
     tabla = _con_clave(ordenar(tabla, dic))
 
     # mercado externo
     ventas_me, pm_me = ubicar(mercado_externo(todas), filas), ubicar(mercado_externo(metas), filas)
     if "ME" in excel:
-        pm_me = reemplazar_pm(pm_me, excel["ME"], _rubros(dic, ids, tabla, ventas_me), del_dic, ciclo, "ME", avisos)
-    me = tabla_externo(ventas_me, pm_me, ciclo, incluir_mes_abierto)
+        pm_me = reemplazar_pm(pm_me, excel["ME"], _rubros(dic, ids, tabla, ventas_me),
+                              actuales_de(ventas_me, ciclo.anio_est), del_dic, ciclo, "ME", avisos)
+    me = tabla_externo(ventas_me, pm_me, ciclo, abierto)
     me["linea_larga"] = me["linea"].map(nombre_linea)
     me = _con_clave(me).sort_values("clave")
 
     _avisar_rubros(tabla, dic, actuales, margen, avisos)
-    if not incluir_mes_abierto:
-        _avisar_mes_abierto(ventas, "interno", ciclo, avisos)
-        _avisar_mes_abierto(ventas_me, "externo", ciclo, avisos)
-    abierto = mes_proyectado(ventas, ciclo) if incluir_mes_abierto else None
-    _avisar_ventas(ext["ventas"], ventas, ciclo, abierto, avisos)
+    _avisar_corte(ventas, ventas_me, ciclo, abierto, avisos)
     return {
         "datos": tabla[COLS_DATOS],
         "serie": _con_clave(serie_mensual(ventas, pm, ciclo))[COLS_SERIE],
@@ -111,7 +123,7 @@ def _preparar(ext: dict[str, pd.DataFrame], nombre: str) -> pd.DataFrame:
     if faltan:
         raise ValueError(f"A la extracción de {nombre} le falta: {', '.join(faltan)}")
     # BigQuery no garantiza el orden y sumar en otro orden cambia el último decimal
-    df = excluir(df.sort_values(COLUMNAS_EXT[nombre])).reset_index(drop=True)
+    df = df.sort_values(COLUMNAS_EXT[nombre]).reset_index(drop=True)
     return df if "id_rubro" in df.columns else df.assign(id_rubro=None)
 
 
@@ -126,11 +138,52 @@ def _rubros(dic: Diccionario, ids: dict, *cuadros: pd.DataFrame) -> pd.DataFrame
 
 # --- avisos -------------------------------------------------------------------------------
 
+def _kilos_por_anio(ventas: pd.DataFrame, metas: pd.DataFrame, ciclo: Ciclo):
+    """(de qué son, kilos) por mercado y año, solo de los años y meses que usan las cuentas."""
+    anio = ventas["periodo"].str[:4]
+    usadas = ventas[(anio >= str(ciclo.anios_hist[0])) | (anio == str(ciclo.anio_tea_larga))]
+    cuadros = (("Venta interna", mercado_interno(usadas), ["kilos", "kilos_proy"]),
+               ("Venta externa", mercado_externo(usadas), ["kilos", "kilos_proy"]),
+               ("PM interno", mercado_interno(metas), ["kilos_pm"]),
+               ("PM externo", mercado_externo(metas), ["kilos_pm"]))
+    for que, df, columnas in cuadros:
+        if columnas == ["kilos_pm"]:
+            df = df[df["periodo"] > ciclo.per_cierre]
+        for a, kg in df[columnas].sum(axis=1).groupby(df["periodo"].str[:4]).sum().items():
+            if kg:
+                yield f"{que} de {a}", kg
+
+
+def _avisar_excluidos(equiv: Equivalencias, ventas: pd.DataFrame, metas: pd.DataFrame, ciclo: Ciclo, avisos: Avisos):
+    """Lo que saca el perímetro y puede ser un error: sin jerarquía, y equivalencias desde o hacia una excluida."""
+    def kilos_de(condicion):
+        return list(_kilos_por_anio(*(df[[condicion(k) for k in df[KEYS].itertuples(index=False, name=None)]]
+                                      if len(df) else df for df in (ventas, metas)), ciclo))
+
+    for que, kg in kilos_de(lambda k: k[0] == "SIN JERARQUIA"):
+        avisos.agregar("sin_jerarquia", "SIN JERARQUIA", f"{que}: no tiene línea en BigQuery y queda afuera", kg)
+    for desde in equiv.reglas:
+        entera = desde + ("",) * (3 - len(desde))
+        final = equiv.destino(entera)
+        if excluido(*entera[:2]):
+            tipo, detalle = "equivalencia_excluida", "esta clave está en una línea o sublínea excluida, no entra"
+        elif excluido(*final[:2]):
+            tipo = "equivalencia_a_excluida"
+            detalle = f"pasa a {clave(*final).rstrip('|')}, que está excluida, y sale del objetivo"
+        else:
+            continue
+        for que, kg in kilos_de(lambda k: equiv.regla(k) == desde) or [("Sin kilos", 0.0)]:
+            avisos.agregar(tipo, "|".join(desde), f"{que}: {detalle}", kg)
+
+
 def _avisar_equivalencias(equiv: Equivalencias, dic: Diccionario, cuadros, avisos: Avisos):
     en_datos = set().union(*(claves_de(d) for d in cuadros))
     conocidas = {k[:n] for k in en_datos | dic.cargadas for n in (1, 2, 3)}
     con_datos = {k[:n] for k in en_datos for n in (1, 2, 3)}
     for desde, hasta in equiv.reglas.items():
+        entera = desde + ("",) * (3 - len(desde))
+        if excluido(*entera[:2]) or excluido(*equiv.destino(entera)[:2]):
+            continue                                        # lo informa _avisar_excluidos
         if desde not in con_datos:
             avisos.agregar("equivalencia_sin_uso", "|".join(desde), "No hay datos con esta clave")
         elif hasta not in conocidas and hasta not in equiv.reglas:
@@ -162,25 +215,25 @@ def _avisar_rubros(tabla: pd.DataFrame, dic: Diccionario, actuales: set, margen:
         avisos.agregar("margen_sin_rubro", k, "Tiene margen y no es fila: no vendió ni tiene PM", kg)
 
 
-def _avisar_mes_abierto(ventas: pd.DataFrame, mercado: str, ciclo: Ciclo, avisos: Avisos):
-    abierto = mes_proyectado(ventas, ciclo)
-    if abierto:
-        kg = ventas.loc[ventas["periodo"] == abierto, ["kilos", "kilos_proy"]].sum().sum()
-        avisos.agregar("mes_abierto_afuera", abierto, f"Mercado {mercado}: el mes abierto no entra en el estimado, "
-                       "va su PM. Los kilos son su venta real + proyectada", kg)
-
-
-def _avisar_ventas(original: pd.DataFrame, ventas: pd.DataFrame, ciclo: Ciclo, abierto: str | None, avisos: Avisos):
-    v = mercado_interno(original)
-    sin = v.loc[(v["linea"] == "SIN JERARQUIA") & (v["periodo"].str[:4] == str(ciclo.anio_est)), "kilos"].sum()
-    if sin:
-        avisos.agregar("sin_jerarquia", "SIN JERARQUIA", "Venta del año en curso sin línea: queda afuera", sin)
-    sugerido = periodo_cierre(ventas)
+def _avisar_corte(ventas: pd.DataFrame, ventas_me: pd.DataFrame, ciclo: Ciclo, abierto: str | None, avisos: Avisos):
+    """Toda la venta posterior al corte, real y proyectada."""
+    corte, total = abierto or ciclo.per_cierre, 0.0
+    for df, mercado in ((ventas, "interna"), (ventas_me, "externa")):
+        despues = df[df["periodo"] > corte]
+        for periodo, (real, proy) in despues.groupby("periodo")[["kilos", "kilos_proy"]].sum().iterrows():
+            if not real and not proy:
+                continue
+            total += real + proy
+            if periodo == ciclo.mes_abierto:
+                avisos.agregar("mes_abierto_afuera", periodo, f"Venta {mercado}: el mes abierto no entra en el "
+                               "estimado, va su PM. Los kilos son reales + proyectados", real + proy)
+            else:
+                avisos.agregar("venta_posterior", periodo, f"Venta {mercado}: es posterior al cierre y no entra. "
+                               "Los kilos son reales + proyectados", real + proy)
+    sugerido = periodo_cierre(pd.concat([ventas, ventas_me]))
     if sugerido != ciclo.per_cierre:
-        hasta = abierto or ciclo.per_cierre
-        afuera = ventas.loc[(ventas["periodo"] > hasta) & (ventas["periodo"] <= f"{ciclo.anio_est}12"), "kilos"].sum()
         avisos.agregar("cierre_distinto", ciclo.per_cierre,
-                       f"Los datos sugieren cerrar en {sugerido}. Los kilos son venta posterior que no entra", afuera)
+                       f"Los datos sugieren cerrar en {sugerido}. Los kilos son la venta posterior que no entra", total)
 
 
 # --- listas -------------------------------------------------------------------------------

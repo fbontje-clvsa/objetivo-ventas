@@ -1,5 +1,6 @@
 """Extracción y referencias contra un cliente falso: nunca se conecta a BigQuery."""
 
+import datetime
 import types
 from decimal import Decimal
 
@@ -22,17 +23,18 @@ def respuestas():
                                      "valor": [Decimal("100"), Decimal("1")]}),
         "fact_metas": pd.DataFrame({"periodo": ["202711", "202711"], **JER, "id_rubro": [7, 7],
                                     "canal": ["10", "50"], "kilos_pm": [Decimal("20"), Decimal("4")]}),
-        "fact_rentabilidad": pd.DataFrame({"periodo": ["202709", "202710"], **JER, "categoria": ["A1", "A1"],
+        "fact_rentabilidad": pd.DataFrame({"periodo": ["202709", "202710"], **JER,
                                            "margen": [Decimal("8"), Decimal("9")], "pronostico": [Decimal("2"), Decimal("3")]}),
     }
 
 
 class Cliente:
     def __init__(self, tablas):
-        self.tablas, self.consultas = tablas, []
+        self.tablas, self.consultas, self.tipos = tablas, [], set()
 
     def query(self, sql, job_config=None):
         self.consultas.append((sql, {p.name: p.value for p in job_config.query_parameters}))
+        self.tipos |= {p.type_ for p in job_config.query_parameters}
         df = next(t for nombre, t in self.tablas.items() if nombre in sql)
 
         def to_dataframe(create_bqstorage_client=True):
@@ -52,7 +54,8 @@ def test_extrae_los_cuatro_cuadros_con_tres_consultas(entorno):
     c = Cliente(respuestas())
     ext = extraer_paso1(c, Ciclo(2028, "202710"))
     assert set(ext) == {"ventas", "metas", "margen", "me"} and len(c.consultas) == 3
-    assert [p["desde"] for _, p in c.consultas[:2]] == ["2019-01-01", "2022-01-01"]
+    assert [p["desde"] for _, p in c.consultas[:2]] == [datetime.date(2019, 1, 1), datetime.date(2022, 1, 1)]
+    assert c.tipos == {"DATE"} and all("CALMONTH >= @desde" in sql for sql, _ in c.consultas[:2])
     assert all("`proyecto-origen.ventas.fact_" in sql and "${" not in sql for sql, _ in c.consultas)
     v = ext["ventas"]
     assert v.kilos.tolist() == [10.5, 3.0] and v.kilos.dtype == float

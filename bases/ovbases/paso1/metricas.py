@@ -18,9 +18,9 @@ def periodo_cierre(ventas: pd.DataFrame) -> str | None:
 
 
 def mes_proyectado(ventas: pd.DataFrame, ciclo: Ciclo) -> str | None:
-    """El mes abierto, si tiene proyección."""
+    """El mes abierto, si tiene proyección en algún mercado: se decide una sola vez para los dos."""
     abierto = ciclo.mes_abierto
-    return abierto if ventas.loc[ventas["periodo"] == abierto, "kilos_proy"].sum() != 0 else None
+    return abierto if (ventas.loc[ventas["periodo"] == abierto, "kilos_proy"] != 0).any() else None
 
 
 def _suma(df: pd.DataFrame, col: str, filtro) -> pd.Series:
@@ -31,25 +31,24 @@ def _historia(ventas: pd.DataFrame, ciclo: Ciclo) -> pd.DataFrame:
     return ventas[ventas["periodo"] >= f"{ciclo.anios_hist[0]}01"]
 
 
-def _kilos(ventas: pd.DataFrame, metas: pd.DataFrame, ciclo: Ciclo, incluir_mes_abierto: bool) -> pd.DataFrame:
+def _kilos(ventas: pd.DataFrame, metas: pd.DataFrame, ciclo: Ciclo, abierto: str | None) -> pd.DataFrame:
     """Historia, estimado y PM de cada rubro con venta en esos años o PM. Índice: KEYS.
 
-    El estimado es real hasta el cierre + PM de los meses que siguen. Con `incluir_mes_abierto`,
-    si el mes abierto tiene proyección entra como real + proyectado y el PM arranca después.
+    El estimado es real hasta el cierre + PM de los meses que siguen. Si se pasa el mes `abierto`,
+    entra como real + proyectado y el PM arranca después.
     """
     v, m = _historia(ventas, ciclo), metas
     anio_v = v["periodo"].str[:4]
     cols = {c: _suma(v, "kilos", anio_v == str(a)) for c, a in zip(COLS_HIST, ciclo.anios_hist)}
 
-    abierto = mes_proyectado(v, ciclo)
     real = _suma(v, "kilos", (v["periodo"] >= ciclo.inicio_ytd) & (v["periodo"] <= ciclo.per_cierre))
+    # suma 0: un rubro que solo vendió después del corte igual es una fila
+    real = real.add(v.groupby(KEYS)["kilos"].sum() * 0.0, fill_value=0.0)
     if abierto:
         for col in ("kilos", "kilos_proy"):
-            # si queda afuera suma 0: el rubro que recién vende ese mes igual es una fila
-            real = real.add(_suma(v, col, v["periodo"] == abierto) * int(incluir_mes_abierto), fill_value=0.0)
+            real = real.add(_suma(v, col, v["periodo"] == abierto), fill_value=0.0)
     cols["real_2026_ytd"] = real
-    cubierto = abierto if abierto and incluir_mes_abierto else ciclo.per_cierre
-    cols["pm_2026_resto"] = _suma(m, "kilos_pm", (m["periodo"] > cubierto)
+    cols["pm_2026_resto"] = _suma(m, "kilos_pm", (m["periodo"] > (abierto or ciclo.per_cierre))
                                   & (m["periodo"] <= f"{ciclo.anio_est}12"))
     cols["pm_2026"] = _suma(m, "kilos_pm", m["periodo"].isin(ciclo.meses_pm))
     cols["v12m"] = _suma(v, "kilos", v["periodo"].between(*ciclo.rango_12m))
@@ -78,22 +77,23 @@ def ratios_12m(ventas: pd.DataFrame, ciclo: Ciclo) -> pd.DataFrame:
 
 
 def margen_rubro_mes(margen: pd.DataFrame) -> pd.DataFrame:
-    """MN $/kg por rubro y mes, de los meses con pronóstico."""
-    mg = margen[margen["pronostico"] > 0].groupby([*KEYS, "periodo"])[["margen", "pronostico"]].sum().reset_index()
+    """MN $/kg por rubro y mes: primero se suma todo y después quedan los que tienen pronóstico."""
+    mg = margen.groupby([*KEYS, "periodo"])[["margen", "pronostico"]].sum().reset_index()
+    mg = mg[mg["pronostico"] > 0].reset_index(drop=True)
     mg["mn"] = mg["margen"] / mg["pronostico"]
     return mg
 
 
 def meses_margen(margen: pd.DataFrame) -> tuple[str, str]:
     """Primer y último mes con pronóstico."""
-    periodos = margen.loc[margen["pronostico"] > 0, "periodo"]
+    periodos = margen_rubro_mes(margen)["periodo"]
     return (periodos.min(), periodos.max()) if len(periodos) else ("", "")
 
 
 def tabla_rubro(ventas: pd.DataFrame, metas: pd.DataFrame, margen: pd.DataFrame, ciclo: Ciclo,
-                incluir_mes_abierto: bool = False) -> pd.DataFrame:
+                abierto: str | None = None) -> pd.DataFrame:
     """Una fila por rubro de mercado interno. Uno que solo vendió en el año de v2018 no suma fila."""
-    t = _kilos(ventas, metas, ciclo, incluir_mes_abierto)
+    t = _kilos(ventas, metas, ciclo, abierto)
     t = t.join(_venta_2018(ventas, ciclo)).fillna({"v2018": 0.0})
     est = t["est_2026"]
     for col, base, n in (("tea5", "v2021", 5), ("tea3", "v2023", 3), ("tea8", "v2018", 8)):
@@ -116,10 +116,10 @@ def tabla_rubro(ventas: pd.DataFrame, metas: pd.DataFrame, margen: pd.DataFrame,
 
 
 def tabla_externo(ventas: pd.DataFrame, metas: pd.DataFrame, ciclo: Ciclo,
-                  incluir_mes_abierto: bool = False) -> pd.DataFrame:
+                  abierto: str | None = None) -> pd.DataFrame:
     """Una fila por rubro con venta o PM de mercado externo, con las mismas cuentas que el interno.
     Sin venta $: la de ese canal está en dólares."""
-    t = _kilos(ventas, metas, ciclo, incluir_mes_abierto).join(_venta_2018(ventas, ciclo), how="outer")
+    t = _kilos(ventas, metas, ciclo, abierto).join(_venta_2018(ventas, ciclo), how="outer")
     v = _historia(ventas, ciclo)
     for col, anio in zip(COLS_HIST, ciclo.anios_hist):
         t = t.join(_suma(v, "ucos", v["periodo"].str[:4] == str(anio)).rename(f"ucos_{col[1:]}"))

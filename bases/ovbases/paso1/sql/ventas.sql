@@ -12,5 +12,5 @@ SELECT
   SUM(uco_totales) AS ucos,
   SUM(NETVAL_INV) AS valor
 FROM `${ORIGEN}.fact_ventas_incentivos`
-WHERE CALMONTH >= DATE(@desde)
+WHERE CALMONTH >= @desde
 GROUP BY periodo, linea, sublinea, rubro, id_rubro, canal

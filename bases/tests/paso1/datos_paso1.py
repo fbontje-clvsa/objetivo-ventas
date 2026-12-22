@@ -5,7 +5,7 @@ import pandas as pd
 L, S = "TES", "TES COMUNES"
 COLS_VENTAS = ["periodo", "linea", "sublinea", "rubro", "canal", "kilos", "kilos_proy", "ucos", "valor"]
 COLS_METAS = ["periodo", "linea", "sublinea", "rubro", "canal", "kilos_pm"]
-COLS_MARGEN = ["periodo", "linea", "sublinea", "rubro", "categoria", "margen", "pronostico"]
+COLS_MARGEN = ["periodo", "linea", "sublinea", "rubro", "margen", "pronostico"]
 
 
 def ventas(filas):
@@ -19,7 +19,7 @@ def metas(filas):
 
 
 def margenes(filas):
-    return pd.DataFrame([(p, *k, "A1", float(m), float(q)) for p, k, m, q in filas], columns=COLS_MARGEN)
+    return pd.DataFrame([(p, *k, float(m), float(q)) for p, k, m, q in filas], columns=COLS_MARGEN)
 
 
 def meses(anio, desde=1, hasta=12):

@@ -8,5 +8,5 @@ SELECT
   IFNULL(TRIM(ZCANAL_DIST), '') AS canal,
   SUM(total_zkilos_pm) AS kilos_pm
 FROM `${ORIGEN}.fact_metas_pm`
-WHERE CALMONTH >= DATE(@desde)
+WHERE CALMONTH >= @desde
 GROUP BY periodo, linea, sublinea, rubro, id_rubro, canal

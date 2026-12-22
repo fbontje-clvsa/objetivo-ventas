@@ -203,9 +203,196 @@ def test_venta_posterior_al_cierre_dice_cuanto_queda_afuera():
     assert avisos(armar_paso1(e, {}, C28), "cierre_distinto").kg.tolist() == [5]
 
 
-def test_venta_sin_jerarquia_se_avisa():
-    e = ext([("202705", UNO, "10", 10, 0), ("202705", ("SIN JERARQUIA",) * 3, "10", 4, 0)])
-    assert avisos(armar_paso1(e, {}, C28), "sin_jerarquia").kg.tolist() == [4]
+SIN = ("SIN JERARQUIA",) * 3
+
+
+def test_sin_jerarquia_se_avisa_por_mercado_venta_y_pm():
+    v = [("202705", UNO, "10", 10, 0), ("202705", SIN, "10", 4, 0), ("202605", SIN, "10", 9, 0), ("202705", SIN, "50", 70, 0)]
+    m = [("202711", SIN, "10", 800), ("202801", SIN, "50", 30), ("202705", SIN, "10", 5)]      # mayo ya cerró
+    a = avisos(armar_paso1(ext(v, m), {}, C28), "sin_jerarquia")
+    assert dict(zip(a.detalle.str.split(":").str[0], a.kg)) == {
+        "Venta interna de 2026": 9, "Venta interna de 2027": 4, "Venta externa de 2027": 70,
+        "PM interno de 2027": 800, "PM externo de 2028": 30}
+    assert set(a.clave) == {"SIN JERARQUIA"}
+
+
+def test_sin_jerarquia_no_cuenta_el_pm_que_reemplaza_el_excel():
+    refs = {"dic_rubros": DIC, "pm_excel": pm(("MI", 1, "X", "202711", 5))}
+    a = avisos(armar_paso1(ext(m=[("202711", SIN, "10", 800), ("202711", SIN, "50", 30)]), refs, C28), "sin_jerarquia")
+    assert a.kg.tolist() == [30]
+
+
+# --- corte ---
+
+def test_el_mes_abierto_es_uno_solo_para_los_dos_mercados():
+    v = [("202710", UNO, "10", 100, 0), ("202711", UNO, "10", 30, 40), ("202710", UNO, "50", 10, 0), ("202711", UNO, "50", 300, 0)]
+    t = armar_paso1(ext(v), {}, C28)
+    assert t["me"].real_2026_ytd.tolist() == [10]
+    assert avisos(t, "mes_abierto_afuera")[["clave", "kg"]].values.tolist() == [["202711", 70], ["202711", 300]]
+    t = armar_paso1(ext(v), {}, C28, incluir_mes_abierto=True)
+    assert t["datos"].real_2026_ytd.tolist() == [170] and t["me"].real_2026_ytd.tolist() == [310]
+    assert avisos(t, "mes_abierto_afuera").empty
+
+
+def test_con_proyeccion_solo_afuera_tambien_entra_en_los_dos():
+    v = [("202710", UNO, "10", 100, 0), ("202711", UNO, "10", 30, 0), ("202711", UNO, "50", 3, 4)]
+    t = armar_paso1(ext(v), {}, C28, incluir_mes_abierto=True)
+    assert t["datos"].real_2026_ytd.tolist() == [130] and t["me"].real_2026_ytd.tolist() == [7]
+    assert dict(t["listas"].values)["mes_abierto"] == "202711"
+
+
+@pytest.mark.parametrize("incluir", [True, False])
+def test_todo_lo_posterior_al_corte_se_avisa(incluir):
+    v = [("202709", UNO, "10", 100, 0), ("202710", UNO, "50", 8, 0), ("202711", DOS, "10", 30, 5)]
+    t = armar_paso1(ext(v), {}, Ciclo(2028, "202709"), incluir_mes_abierto=incluir)       # octubre no tiene proyección
+    a = t["avisos"]
+    assert a[a.tipo.isin(["mes_abierto_afuera", "venta_posterior"])][["tipo", "clave", "kg"]].values.tolist() == [
+        ["venta_posterior", "202711", 35], ["mes_abierto_afuera", "202710", 8]]
+    assert k(DOS) in datos(t).index
+
+
+def test_cierre_de_diciembre_cuenta_la_venta_de_enero():
+    t = armar_paso1(ext([("202712", UNO, "10", 100, 0), ("202801", UNO, "10", 25, 0)]), {}, Ciclo(2028, "202712"))
+    assert avisos(t, "cierre_distinto").kg.tolist() == [25] and avisos(t, "venta_posterior").kg.tolist() == [25]
+    assert datos(t).loc[k(UNO), "est_2026"] == 100
+    t = armar_paso1(ext([("202712", UNO, "10", 100, 0), ("202801", UNO, "10", 25, 60)]), {}, Ciclo(2028, "202712"))
+    assert avisos(t, "cierre_distinto").empty and avisos(t, "venta_posterior").kg.tolist() == [85]
+
+
+# --- equivalencias y perímetro ---
+
+def test_equivalencia_desde_una_linea_excluida_dice_que_esta_excluida():
+    afuera = ("MAQUINAS HORECA", "X", "MAQUINA")
+    e = ext([("202705", UNO, "10", 10, 0), ("202705", afuera, "10", 6, 0)], [("202711", afuera, "50", 2)])
+    refs = {"equivalencias": equiv(("rubro", k(afuera), k(UNO)), ("prefijo", "VARIOS|VAJILLA", "LINEA A|SUB A"))}
+    t = armar_paso1(e, refs, C28)
+    a = avisos(t, "equivalencia_excluida")
+    assert a[["clave", "kg"]].values.tolist() == [[k(afuera), 6], [k(afuera), 2], ["VARIOS|VAJILLA", 0]]
+    assert avisos(t, "equivalencia_sin_uso").empty and datos(t).loc[k(UNO), "est_2026"] == 10
+
+
+def test_equivalencia_hacia_una_linea_excluida_sale_del_objetivo_y_se_avisa():
+    e = ext([("202705", UNO, "10", 10, 0), ("202705", DOS, "10", 30, 0), ("202705", DOS, "50", 3, 0)], [("202711", DOS, "10", 7)])
+    refs = {"dic_rubros": DIC, "equivalencias": equiv(("rubro", k(DOS), "VARIOS|VAJILLA|RUBRO DOS"))}
+    t = armar_paso1(e, refs, C28)
+    assert t["datos"].clave.tolist() == [k(UNO)] and t["me"].empty
+    assert avisos(t, "equivalencia_sin_destino").empty
+    a = avisos(t, "equivalencia_a_excluida")
+    assert set(a.clave) == {k(DOS)} and sorted(a.kg) == [3, 7, 30] and "VARIOS|VAJILLA|RUBRO DOS" in a.detalle.iloc[0]
+
+
+# --- PM de Excel con ID compartidos o renombrados ---
+
+@pytest.mark.parametrize("nombre", ["RUBRO DOS", "OTRO"])
+def test_pm_de_excel_de_un_rubro_renombrado_va_al_actual(nombre):
+    refs = {"dic_rubros": DIC, "equivalencias": equiv(("rubro", k(DOS), k(UNO))), "pm_excel": pm(("MI", 2, nombre, "202711", 500))}
+    t = armar_paso1(ext(), refs, C28)
+    assert datos(t).est_2026.to_dict() == {k(UNO): 1500} and datos(t).loc[k(UNO), "id_rubro"] == 1
+    # y con historia propia en la clave vieja
+    t = armar_paso1(ext([("202705", UNO, "10", 10, 0), ("202605", DOS, "10", 40, 0)]), refs, C28)
+    assert datos(t)[["v2025", "est_2026"]].T.to_dict() == {k(UNO): {"v2025": 40, "est_2026": 510}}
+
+
+ANTIGUO, ZETA = ("LINEA A", "SUB A", "ANTIGUO"), ("LINEA A", "SUB A", "ZETA")
+
+
+def con_ids(v, ids):
+    e = ext(v)
+    e["ventas"]["id_rubro"] = pd.array(ids, dtype="Int64")
+    return e
+
+
+@pytest.mark.parametrize("nombre, dic, gana", [
+    ("UNO LARGO", dicc((*UNO, 1, "OTRO NOMBRE", 1)), UNO),         # el ID de UNO sale del diccionario
+    ("ANTIGUO", dicc((*UNO, 1, "OTRO NOMBRE", 1)), ANTIGUO),       # el nombre exacto manda
+    ("uno  largo", dicc((*ANTIGUO, None, "UNO LARGO", 1)), ANTIGUO),   # también el nombre SAC
+    ("NADA", None, UNO),                                             # sin diccionario, el que vende este año
+])
+def test_pm_de_excel_con_id_compartido(nombre, dic, gana):
+    e = con_ids([("202205", ANTIGUO, "10", 5, 0), ("202705", UNO, "10", 10, 0)], [1, 1])
+    t = armar_paso1(e, {"dic_rubros": dic, "pm_excel": pm(("MI", 1, nombre, "202711", 500), ("MI", 1, nombre, "202712", 20))}, C28)
+    assert datos(t).pm_2026.to_dict() == {k(r): 520 if r == gana else 0 for r in (UNO, ANTIGUO)}
+    a = avisos(t, "pm_excel_id_repetido")
+    assert a[["clave", "kg"]].values.tolist() == [[k(gana), 520]]
+
+
+def test_pm_de_excel_un_lanzamiento_del_diccionario_gana_al_discontinuado_con_su_id():
+    e = con_ids([("202205", ANTIGUO, "10", 5, 0), ("202705", UNO, "10", 10, 0)], [2, 1])
+    t = armar_paso1(e, {"dic_rubros": DIC, "pm_excel": pm(("MI", 2, "X", "202801", 50))}, C28)
+    assert datos(t).pm_2026.to_dict() == {k(UNO): 0, k(DOS): 50, k(ANTIGUO): 0}
+
+
+# --- conservación ---
+
+@pytest.mark.parametrize("con_excel", [False, True])
+@pytest.mark.parametrize("incluir", [False, True])
+def test_no_se_pierden_kilos(incluir, con_excel):
+    """extracción = filas + avisos + perímetro, por mercado, en venta y PM."""
+    gemelo, viejo, lanza = ("LINEA A", "OTRA", "RUBRO-UNO"), ("LINEA B", "S", "VIEJO"), ("LINEA B", "S", "LANZA")
+    vajilla, a_vajilla, solo_me = ("VARIOS", "VAJILLA", "TAZA"), ("LINEA B", "S", "SE VA"), ("LINEA B", "S", "EXPO")
+    todos = [UNO, DOS, gemelo, viejo, lanza, vajilla, a_vajilla, solo_me, SIN]
+    filas_v, filas_m, n = [], [], 0
+    for c in ("10", "50"):
+        for p in [*meses(2019)[:2], "202205", *meses(2026, 10), *meses(2027, 1, 12)]:
+            for r in todos:
+                if r == lanza or (r == solo_me and c == "10") or (r in (gemelo, viejo) and p >= "202701"):
+                    continue
+                n += 1
+                filas_v.append((p, r, c, 1000 + n, 7 * n % 50 if p == "202711" else 0))
+        for p in meses(2027) + meses(2028):
+            for r in todos:
+                n += 1
+                filas_m.append((p, r, c, 100 + n))
+    e = ext(filas_v, filas_m)
+    e["ventas"]["id_rubro"] = pd.array([1 if f[1] in (UNO, viejo) else None for f in filas_v], dtype="Int64")
+    refs = {"dic_rubros": DIC, "equivalencias": equiv(("rubro", k(viejo), k(DOS)), ("rubro", k(a_vajilla), k(vajilla)))}
+    if con_excel:
+        refs["pm_excel"] = pm(*((c, i, nom, p, 10 * i + j) for c in ("MI", "ME") for j, p in enumerate(C28.meses_pm[:9])
+                                for i, nom in ((1, "UNO"), (2, "DOS"), (9, "NADIE"))))
+    t = armar_paso1(e, refs, C28, incluir_mes_abierto=incluir)
+    av, dentro = t["avisos"], {r: r not in (vajilla, a_vajilla, SIN) for r in todos}
+    claves = lambda d: [dentro[r] for r in d[["linea", "sublinea", "rubro"]].itertuples(index=False, name=None)]
+    for c, tabla, venta, plan in (("10", t["datos"], "Venta interna", "PM interno"), ("50", t["me"], "Venta externa", "PM externo")):
+        v, m = e["ventas"][e["ventas"].canal == c], e["metas"][e["metas"].canal == c]
+        a = av[av.detalle.str.startswith((venta, plan))]
+
+        # lo que excluye el perímetro sin ser elección documentada, en avisos y por año
+        for df, que, desde in ((v.assign(kg=v.kilos + v.kilos_proy), venta, "000000"), (m.assign(kg=m.kilos_pm), plan, C28.per_cierre)):
+            for tipo, r in (("sin_jerarquia", SIN), ("equivalencia_a_excluida", a_vajilla)):
+                x = df[(df.linea == r[0]) & (df.rubro == r[2]) & (df.periodo > desde)]
+                esperado = {} if con_excel and que == plan else x.groupby(x.periodo.str[:4]).kg.sum().to_dict()
+                b = a[(a.tipo == tipo) & a.detalle.str.startswith(que)]
+                assert dict(zip(b.detalle.str.extract(r" de (\d{4})")[0], b.kg)) == esperado, (tipo, que)
+
+        # venta: historia por año, y el año en curso partido en el corte
+        v = v[claves(v)]
+        v = v.assign(kg=v.kilos + v.kilos_proy)
+        por_anio = v.groupby(v.periodo.str[:4]).kilos.sum()
+        assert [tabla[x].sum() for x in ("v2018", "v2021", "v2025")] == [por_anio["2019"], por_anio["2022"], por_anio["2026"]]
+        adentro = "202711" if incluir else "202710"
+        en_curso = v[v.periodo >= "202701"].groupby("periodo").kg.sum()
+        assert tabla.real_2026_ytd.sum() == en_curso[:adentro].sum()
+        afuera = av[av.tipo.isin(["mes_abierto_afuera", "venta_posterior"]) & av.detalle.str.startswith(venta)]
+        assert dict(zip(afuera.clave, afuera.kg)) == en_curso[en_curso.index > adentro].to_dict()
+
+        # PM: lo que se usa es lo de BigQuery, o lo del Excel menos lo que no tuvo rubro
+        m = m[claves(m)].rename(columns={"kilos_pm": "kg"})
+        if con_excel:
+            x = refs["pm_excel"][refs["pm_excel"].mercado == ("MI" if c == "10" else "ME")]
+            sin_rubro = av[(av.tipo == "pm_excel_sin_rubro") & av.detalle.str.startswith(plan)]
+            assert sin_rubro.kg.tolist() == [x[x.id_rubro == 9].kilos_pm.sum()]
+            ausentes = av[(av.tipo == "pm_excel_mes_ausente") & av.detalle.str.startswith(plan)]
+            assert dict(zip(ausentes.clave, ausentes.kg)) == m[m.periodo > "202807"].groupby("periodo").kg.sum().to_dict()
+            m = x[x.id_rubro != 9].rename(columns={"kilos_pm": "kg"})
+        pm_mes = m.groupby("periodo").kg.sum()
+        assert tabla.pm_2026.sum() == pm_mes[C28.meses_pm[0]:C28.meses_pm[-1]].sum()
+        assert tabla.pm_2026_resto.sum() == pm_mes["202712" if incluir else "202711":"202712"].sum()
+        assert tabla.pm_2027_parcial.sum() == pm_mes["202801":].sum()
+        assert tabla.est_2026.sum() == tabla.real_2026_ytd.sum() + tabla.pm_2026_resto.sum()
+        if c == "10":                                               # el interno también se guarda mes a mes
+            s = t["serie"].groupby("periodo")[["real", "pm"]].sum()
+            assert s.real[s.real != 0].to_dict() == v.groupby("periodo").kilos.sum()["202201":].to_dict()
+            assert s.pm[s.index > C28.per_cierre].loc[lambda x: x != 0].to_dict() == pm_mes[pm_mes.index > C28.per_cierre].to_dict()
 
 
 # --- listas y partes ---
@@ -249,7 +436,7 @@ def test_mes_abierto_afuera_o_adentro():
     assert listas["est_texto"] == "Real ene–oct + PM nov–dic"
     a = avisos(t, "mes_abierto_afuera")
     assert a[["clave", "kg"]].values.tolist() == [["202711", 70], ["202711", 7]]
-    assert "interno" in a.detalle.iloc[0] and "externo" in a.detalle.iloc[1]
+    assert "interna" in a.detalle.iloc[0] and "externa" in a.detalle.iloc[1]
 
     t, mi, me, listas = armar(incluir_mes_abierto=True)
     assert mi == [[170, 7, 177, 14]] and me == [[17, 2, 19, 4]]
