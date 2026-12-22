@@ -5,10 +5,11 @@
 -- IF NOT EXISTS no cambia una tabla que ya existe: un cambio de columnas va aparte.
 
 -- Control de versiones y guardados
+-- vistas_version arranca con una sola fila, el candado de los guardados (003_candado.sql).
 
 CREATE TABLE IF NOT EXISTS `${DATASET}.vistas_version` (
   ciclo INT64 NOT NULL,
-  clave STRING NOT NULL OPTIONS(description='PROCESO, PASO1, ACCESOS, BASES o una vista'),
+  clave STRING NOT NULL OPTIONS(description='PROCESO, PASO1, ACCESOS, BASES o una vista. CANDADO, en el ciclo 0, es de uso interno'),
   version INT64 NOT NULL OPTIONS(description='Si la clave no está, la versión es 0'),
   fecha TIMESTAMP NOT NULL OPTIONS(description='Último cambio')
 )

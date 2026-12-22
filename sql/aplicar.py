@@ -1,7 +1,7 @@
-"""Crea en BigQuery las tablas y vistas del Objetivo de Ventas.
+"""Crea en BigQuery las tablas, las vistas y el candado del Objetivo de Ventas.
 
     python sql/aplicar.py --mostrar     solo imprime el SQL; no se conecta
-    python sql/aplicar.py               lo ejecuta (001 y después 002)
+    python sql/aplicar.py               lo ejecuta (001, 002 y 003, en ese orden)
 
 Toma las mismas variables que la app: OV_PROYECTO_DATOS y OV_DATASET (dónde se
 escribe), OV_PROYECTO_JOBS (qué proyecto paga las consultas; si falta, el de
@@ -17,13 +17,13 @@ import sys
 from pathlib import Path
 
 CARPETA = Path(__file__).resolve().parent
-ARCHIVOS = ("001_tablas.sql", "002_vistas.sql")
+ARCHIVOS = ("001_tablas.sql", "002_vistas.sql", "003_candado.sql")
 PROYECTO = re.compile(r"[a-z][a-z0-9-]{4,28}[a-z0-9]")
 DATASET = re.compile(r"[A-Za-z0-9_]{1,1024}")
 
 
 def leer_sql(destino):
-    """El contenido de los dos archivos con ${DATASET} reemplazado."""
+    """El contenido de los archivos con ${DATASET} reemplazado."""
     return [(CARPETA / n).read_text(encoding="utf-8").replace("${DATASET}", destino)
             for n in ARCHIVOS]
 

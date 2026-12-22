@@ -210,6 +210,27 @@ def test_ningun_proyecto_ni_dataset_fijo(archivo):
             assert nombre.startswith("`${DATASET}."), nombre
 
 
+# --- candado ----------------------------------------------------------------
+
+def test_el_candado_se_crea_una_sola_vez():
+    (sql,) = sentencias("003_candado.sql")
+    base = sqlite3.connect(":memory:")
+    base.execute("CREATE TABLE vistas_version (ciclo, clave, version, fecha)")
+    base.execute("INSERT INTO vistas_version VALUES (2028, 'Norte', 3, '')")
+    # Solo agrega: nunca toca una fila que ya está.
+    assert "WHEN MATCHED" not in sql and not re.search(r"\b(UPDATE|DELETE)\b", sql)
+    m = re.fullmatch(r"MERGE `\$\{DATASET\}\.vistas_version` AS v\s+USING \((.*?)\) AS n\s+ON (.*?)\s+"
+                     r"WHEN NOT MATCHED THEN\s+INSERT \((.*?)\) VALUES \((.*)\)", sql, re.S)
+    assert m, sql
+    # SQLite no tiene MERGE: se traduce a un INSERT con la misma condición.
+    equivalente = (f"INSERT INTO vistas_version ({m[3]}) SELECT {m[4]} FROM ({m[1]}) AS n "
+                   f"WHERE NOT EXISTS (SELECT 1 FROM vistas_version AS v WHERE {m[2]})").replace("CURRENT_TIMESTAMP()", "'x'")
+    for _ in range(2):
+        base.execute(equivalente)
+    assert base.execute("SELECT * FROM vistas_version ORDER BY ciclo").fetchall() == [
+        (0, "CANDADO", 0, "x"), (2028, "Norte", 3, "")]
+
+
 # --- la lógica de las vistas, ensayada en SQLite (no es BigQuery) -----------
 
 def consultar(nombre, filas):
@@ -369,16 +390,17 @@ def falso_bigquery(monkeypatch, existe=True):
     return anotado
 
 
-def test_aplica_los_dos_archivos_en_orden(entorno):
+def test_aplica_los_archivos_en_orden(entorno):
     entorno.setenv("OV_PROYECTO_JOBS", "proyecto-jobs")
     anotado = falso_bigquery(entorno)
     assert cargar_aplicar().main([]) == 0
     assert anotado["project"] == "proyecto-jobs"
     assert anotado["dataset"] == "proyecto-datos.objetivo_ventas"
     assert anotado["location_consulta"] == "region-del-dataset"
-    tablas_sql, vistas_sql = anotado["consultas"]
+    tablas_sql, vistas_sql, candado_sql = anotado["consultas"]
     assert "CREATE TABLE" in tablas_sql and "CREATE OR REPLACE VIEW" in vistas_sql
-    assert "${" not in tablas_sql + vistas_sql
+    assert "MERGE `proyecto-datos.objetivo_ventas.vistas_version`" in candado_sql
+    assert "${" not in tablas_sql + vistas_sql + candado_sql
 
 
 def test_sin_dataset_avisa_y_no_crea_nada(entorno, capsys):
