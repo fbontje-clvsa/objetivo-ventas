@@ -1,6 +1,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { contexto, exigir, etapaPara, ErrorAcceso } = require('../src/accesos');
+const {
+  contexto, exigir, etapaPara, ErrorAcceso, CLAVES_RESERVADAS,
+} = require('../src/accesos');
 
 const YO = 'ana@example.com';
 const fila = (email, ambito, sucursal, permiso, extra = {}) =>
@@ -188,4 +190,53 @@ test('etapaPara: en RV quien revisa sigue en la etapa 1', () => {
   for (const permiso of ['ver', 'cargar', null, undefined]) assert.equal(etapaPara('RV', permiso), 'RV');
   for (const permiso of ['ver', 'revisar']) assert.equal(etapaPara('C', permiso), 'C');
   assert.equal(etapaPara('1', 'revisar'), '1');
+});
+
+// Cada nombre se prueba con solo *, con su propia fila y con las dos juntas.
+const nuncaEsSucursal = (nombres) => {
+  for (const nombre of nombres) {
+    const propia = suc(nombre, 'revisar', { predeterminada: true });
+    assert.deepEqual(ctxDe(propia), VACIO, `la fila ${nombre} no tiene que dar nada`);
+    for (const ctx of [ctxDe(suc('*', 'revisar')), ctxDe(propia), ctxDe(suc('*', 'revisar'), propia)]) {
+      assert.equal(ctx.gc, null);
+      assert.ok(ctx.sucursales.every((s) => s.vista === '*'), `${nombre} quedó como sucursal`);
+      rechaza(ctx, sucursal(nombre));
+      rechaza(ctx, { ambito: 'gc', permiso: 'ver' });
+    }
+  }
+};
+
+test('GC, el nombre con que se guarda Grandes Clientes, no es una sucursal', () =>
+  nuncaEsSucursal(['GC', 'gc', ' Gc ', 'G C', 'G.C.', 'ＧＣ']));
+
+test('las claves reservadas de vistas_version no son sucursales', () => {
+  assert.deepEqual(CLAVES_RESERVADAS, ['PROCESO', 'ACCESOS', 'BASES', 'PASO1']);
+  assert.ok(Object.isFrozen(CLAVES_RESERVADAS));
+  nuncaEsSucursal([...CLAVES_RESERVADAS, 'proceso', 'Accesos', ' bases ', 'Prócéso', 'Paso 1', 'paso_1']);
+});
+
+test('una sucursal cuyo nombre solo contiene una reservada sigue valiendo', () => {
+  for (const nombre of ['Paso de los Libres', 'Bases Sur', 'Paso 10']) {
+    exigir(ctxDe(suc(nombre)), sucursal(nombre, 'cargar'));
+  }
+});
+
+test('el mail y la sucursal de una fila tienen que ser texto', () => {
+  for (const email of [[YO], { toString: () => YO }, null, undefined, 42]) {
+    assert.deepEqual(contexto([fila(email, 'sucursal', 'Salta', 'cargar'), fila(email, 'admin', null, 'ver')], YO), VACIO);
+  }
+  for (const nombre of [['*'], ['Salta'], {}, { toString: () => '*' }, 42, true, null, undefined]) {
+    const ctx = ctxDe(suc(nombre, 'revisar'));
+    assert.deepEqual(ctx, VACIO);
+    rechaza(ctx, sucursal('Salta'));
+    rechaza(ctx, sucursal('[object Object]'));
+  }
+});
+
+test('en los otros ámbitos la sucursal vacía no molesta', () =>
+  assert.equal(ctxDe(fila(YO, 'gc', undefined, 'ver')).gc, 'ver'));
+
+test('una fila que no es un objeto se saltea', () => {
+  const ctx = contexto([null, undefined, 'fila', 42, suc('Salta')], YO);
+  assert.deepEqual(ctx.sucursales, [{ vista: 'Salta', permiso: 'cargar' }]);
 });

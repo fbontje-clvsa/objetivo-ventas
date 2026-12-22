@@ -5,6 +5,8 @@
 const PERMISOS = ['ver', 'cargar', 'revisar'];
 const AMBITOS = ['paso1', 'tablero', 'sucursal', 'gc', 'admin'];
 const TODAS = '*';
+// Claves de `vistas_version` que no son vistas: ninguna sucursal se puede llamar así.
+const CLAVES_RESERVADAS = Object.freeze(['PROCESO', 'ACCESOS', 'BASES', 'PASO1']);
 const porNombre = new Intl.Collator('es').compare;
 
 class ErrorAcceso extends Error {
@@ -23,8 +25,10 @@ function vistaDe(nombre) {
   return n === 'buenos aires' || n === 'casa central' ? 'gba' : n;
 }
 
-// Grandes Clientes no es una sucursal: solo se entra con el ámbito `gc`.
-const esGrandesClientes = (clave) => clave.replace(/[^a-z]/g, '') === 'grandesclientes';
+// Para comparar con nombres que no son de sucursal se ignoran además los signos y los espacios.
+const compacto = (nombre) => vistaDe(nombre).replace(/[^a-z0-9]/g, '');
+// Grandes Clientes (guardada como `GC`) no es una sucursal: solo se entra con el ámbito `gc`.
+const NO_SON_SUCURSAL = new Set(['GC', 'Grandes Clientes', ...CLAVES_RESERVADAS].map(compacto));
 
 const rango = (permiso) => PERMISOS.indexOf(permiso); // -1 si no hay o no se conoce
 const mayor = (a, b) => (rango(a) >= rango(b) ? a : b);
@@ -45,8 +49,9 @@ function contexto(filas, email, { adminInicial } = {}) {
 
   const sucursales = new Map(); // vistaDe(nombre) -> {vista, permiso, marcada}
   for (const fila of filas) {
+    if (!fila || typeof fila !== 'object') continue;
     const { ambito, permiso } = fila;
-    if (fila.borrado || String(fila.email || '').trim().toLowerCase() !== yo) continue;
+    if (fila.borrado || typeof fila.email !== 'string' || fila.email.trim().toLowerCase() !== yo) continue;
     if (!AMBITOS.includes(ambito) || !PERMISOS.includes(permiso)) continue;
 
     if (ambito === 'admin') ctx.admin = true;
@@ -56,9 +61,10 @@ function contexto(filas, email, { adminInicial } = {}) {
     if (ambito === 'paso1') ctx.paso1 = mayor(ctx.paso1, permiso === 'revisar' ? 'cargar' : permiso);
     if (ambito !== 'sucursal') continue;
 
-    const vista = String(fila.sucursal || '').trim();
+    if (typeof fila.sucursal !== 'string') continue;
+    const vista = fila.sucursal.trim();
     const clave = vistaDe(vista);
-    if (!clave || esGrandesClientes(clave)) continue;
+    if (!clave || NO_SON_SUCURSAL.has(compacto(vista))) continue;
     const marcada = fila.predeterminada === true && clave !== TODAS;
     const previa = sucursales.get(clave);
     if (!previa) {
@@ -87,7 +93,7 @@ function permisoPara(ctx, ambito, vista) {
   // La vista llega del navegador: tiene que ser una sucursal concreta.
   if (typeof vista !== 'string') return null;
   const clave = vistaDe(vista);
-  if (!clave || clave === TODAS || esGrandesClientes(clave)) return null;
+  if (!clave || clave === TODAS || NO_SON_SUCURSAL.has(compacto(vista))) return null;
   return ctx.sucursales
     .filter((s) => s.vista === TODAS || vistaDe(s.vista) === clave)
     .reduce((mejor, s) => mayor(mejor, s.permiso), null);
@@ -105,4 +111,4 @@ function etapaPara(etapa, permiso) {
   return etapa === 'RV' && permiso === 'revisar' ? '1' : etapa;
 }
 
-module.exports = { contexto, exigir, etapaPara, vistaDe, ErrorAcceso };
+module.exports = { contexto, exigir, etapaPara, vistaDe, ErrorAcceso, CLAVES_RESERVADAS };
