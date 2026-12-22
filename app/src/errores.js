@@ -13,9 +13,13 @@ class ErrorApp extends Error {
   }
 }
 
-// Lo que mandó la persona no sirve. El mensaje se le muestra tal cual.
+// Lo que mandó la persona no sirve. El mensaje se le muestra tal cual. `claves`, si viene, dice
+// qué filas ([{nivel, clave}], como las mandó la página) no se pudieron guardar.
 class ErrorPedido extends ErrorApp {
-  constructor(mensaje) { super(mensaje, 400, 'pedido'); }
+  constructor(mensaje, { claves } = {}) {
+    super(mensaje, 400, 'pedido');
+    if (claves) this.claves = claves;
+  }
 }
 
 class ErrorEtapa extends ErrorApp {
@@ -43,7 +47,8 @@ const PARA_LA_PERSONA = [
 function respuestaDeError(error) {
   if (error instanceof ErrorVersion) return { status: 409, codigo: error.motivo, error: error.message };
   if (PARA_LA_PERSONA.some((Clase) => error instanceof Clase)) {
-    return { status: error.status, codigo: error.codigo, error: error.message };
+    const { status, codigo, message, claves } = error;
+    return { status, codigo, error: message, ...(claves && { claves }) };
   }
   // Los que arma Express al leer el pedido. Su mensaje puede repetir lo que se mandó.
   if (error?.type === 'entity.too.large') {

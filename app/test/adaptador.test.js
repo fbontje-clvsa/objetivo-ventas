@@ -184,6 +184,14 @@ test('los errores del servidor llegan con mensaje y código, sin reintentar', as
   assert.doesNotMatch(error.message, /sesión/);
 });
 
+test('si el error dice qué claves no sirven, la página las recibe, también después de un corte', async () => {
+  const claves = [{ nivel: 'rubro', clave: 'L1|S1|A' }];
+  const rechazo = json(400, { error: 'Texto claro', codigo: 'pedido', claves });
+  assert.deepEqual((await pagina([rechazo]).llamar('guardar', 1)).error.claves, claves);
+  assert.deepEqual((await pagina([corte, rechazo]).llamar('guardar', 1)).error.claves, claves);
+  assert.equal((await pagina([json(400, { error: 'x', codigo: 'pedido' })]).llamar('guardar', 1)).error.claves, undefined);
+});
+
 test('las cadenas de llamadas son independientes y aceptan cualquier orden', async () => {
   const { w } = pagina([bien('a'), json(500, { error: 'mal', codigo: 'x' }), bien('c')]);
   const anotado = [];

@@ -5,8 +5,8 @@ const OV = require('../../web/paso1/calculo.js');
 const { conCache } = require('../cache');
 const { conReintento } = require('../almacen/interfaz');
 const { ErrorPedido, ErrorBases } = require('../errores');
-const { traductor } = require('./equivalencias');
-const { leerPedido, controlarClaves, lista, MAXIMO, CAMPOS } = require('./paso1_pedido');
+const { crearClaves, ponerAlDia, llave } = require('./paso1_claves');
+const { leerPedido, lista, MAXIMO, CAMPOS } = require('./paso1_pedido');
 
 const VISTA = 'PASO1';
 const PARTES = ['datos', 'listas', 'anual', 'me', 'equivalencias'];
@@ -16,7 +16,6 @@ const REPETIDO = 'Ese guardado ya se usó con otros datos, y lo de ahora no se g
 const FECHA_HORA = new Intl.DateTimeFormat('sv-SE', { timeZone: ZONA, dateStyle: 'short', timeStyle: 'medium' });
 const DIA = new Intl.DateTimeFormat('es-AR', { timeZone: ZONA, day: 'numeric', month: 'numeric', year: 'numeric' });
 
-const llave = (x) => OV.claveCarga(x.nivel, x.clave);
 const limpia = (clave) => String(clave).trim().normalize('NFC');
 const oVacio = (v) => v ?? ''; // la pantalla espera '' en una celda vacía, como daba la planilla
 const oNulo = (v) => (v === '' || v === undefined ? null : v);
@@ -42,23 +41,20 @@ const corteDe = (listas) => listas.mes_abierto || listas.per_cierre || '';
 
 // --- carga ----------------------------------------------------------------------
 
-// Lo cargado, con las claves de hoy: una clave que ya no está en las bases pasa a la nueva
-// según las equivalencias con que se armaron, si la nueva existe y no tiene carga propia. Nada se reescribe.
+// Lo cargado, con las claves de hoy: lo de una clave que ya no está pasa a la que la reemplaza,
+// si esa no tiene carga propia. Nada se reescribe.
 // `viejas` dice, por clave, qué filas guardadas quedan reemplazadas cuando se la vuelve a
-// guardar: sin eso, al borrar la nueva volvería a aparecer la vieja.
-function cargasDeHoy(filas, modelo, traducir) {
-  const existe = (x) => {
-    if (x.nivel === 'general') return x.clave === OV.CLAVE_GENERAL;
-    const nodo = modelo.indice.get(x.clave);
-    return Boolean(nodo) && nodo.nivel === x.nivel && !nodo.soloMe;
-  };
+// guardar: sin eso, al borrar la nueva volvería a aparecer la vieja. `mudada` es la que hoy se
+// lee con la clave nueva; lo que dicen las demás se pierde.
+function cargasDeHoy(filas, actual) {
   const cargas = new Map();
   const viejas = new Map();
-  const reemplaza = (k, { nivel, clave }) => viejas.set(k, [...(viejas.get(k) || []), { nivel, clave }]);
+  const reemplaza = (k, guardada, mudada) => viejas.set(k, [...(viejas.get(k) || []), { guardada, mudada }]);
   const poner = (x, guardada) => {
     const k = llave(x);
-    if (!cargas.has(k)) cargas.set(k, x);
-    if (guardada.clave !== x.clave) reemplaza(k, guardada);
+    const primera = !cargas.has(k);
+    if (primera) cargas.set(k, x);
+    if (guardada.clave !== x.clave) reemplaza(k, guardada, primera);
   };
 
   const mudadas = [];
@@ -67,15 +63,15 @@ function cargasDeHoy(filas, modelo, traducir) {
       nivel: guardada.nivel, clave: limpia(guardada.clave), base: oVacio(guardada.base), modo: oVacio(guardada.modo),
       valor: oVacio(guardada.valor), mn_manual: oVacio(guardada.mn_manual), usuario: guardada.usuario, fecha: guardada.fecha,
     };
-    const actual = existe(x) || x.nivel === 'general' ? x.clave : traducir(x.clave);
-    if (actual !== x.clave && existe({ nivel: x.nivel, clave: actual })) mudadas.push({ guardada, x, actual });
+    const clave = actual(x.nivel, x.clave);
+    if (clave !== x.clave) mudadas.push({ guardada, x, clave });
     else poner(x, guardada);
   }
-  for (const { guardada, x, actual } of mudadas) {
-    const nueva = { ...x, clave: actual, antes: x.clave };
+  for (const { guardada, x, clave } of mudadas) {
+    const nueva = { ...x, clave };
     if (cargas.has(llave(nueva))) { // ya tiene la suya: la vieja queda a la vista, como sin datos
       cargas.set(llave(x), x);
-      reemplaza(llave(nueva), guardada);
+      reemplaza(llave(nueva), guardada, false);
     } else poner(nueva, guardada);
   }
   return { cargas: [...cargas.values()].sort((a, b) => porTexto(llave(a), llave(b))), viejas };
@@ -103,18 +99,22 @@ function ultimaFoto(filas) {
 // `pm_cerrado` es el PM que la foto tenía para los meses que cerraron desde entonces: la foto
 // guarda su PM mes por mes (`pm_meses`, solo los que estaban sin cerrar) y acá se suman los
 // que en las bases de hoy ya son venta. Lo que queda sigue siendo `pm_resto`.
-function anteriorDeFoto(foto, modelo, corte, traducir) {
+function anteriorDeFoto(foto, { modelo, actual: hoy }, corte) {
   if (!foto) return [];
   const propias = new Set(foto.map((f) => f.clave));
-  const enBases = (clave) => modelo.indice.get(clave)?.nivel === 'rubro';
+  const nodo = (clave) => {
+    const n = modelo.indice.get(clave);
+    return n?.nivel === 'rubro' ? n : null;
+  };
   return foto.map((f) => {
-    const actual = enBases(f.clave) ? f.clave : traducir(f.clave);
-    const renombrada = actual !== f.clave && enBases(actual) && !propias.has(actual);
+    const actual = nodo(f.clave) ? f.clave : hoy('rubro', f.clave);
+    const renombrada = actual !== f.clave && !propias.has(actual);
     if (renombrada) propias.add(actual);
-    const [linea, sublinea, rubro] = renombrada ? actual.split('|') : [f.linea, f.sublinea, f.rubro];
+    const clave = renombrada ? actual : f.clave;
+    const { linea, sublinea, rubro } = nodo(clave) || f; // con el nombre y el lugar de hoy
     const cerrado = Object.entries(f.pm_meses || {}).reduce((t, [mes, kg]) => (mes <= corte ? t + kg : t), 0);
     return {
-      clave: renombrada ? actual : f.clave, linea: oVacio(linea), sublinea: oVacio(sublinea), rubro: oVacio(rubro),
+      clave, linea: oVacio(linea), sublinea: oVacio(sublinea), rubro: oVacio(rubro),
       est_2026: f.est_2026 || 0, real_ytd: f.real_ytd || 0, pm_cerrado: cerrado, pm_resto: (f.pm_resto || 0) - cerrado, pm_2026: f.pm_2026 || 0,
       base_ef: oVacio(f.base_ef), modo_ef: oVacio(f.modo_ef), valor_ef: oVacio(f.valor_ef), kg_2027: f.kg || 0, mn: oVacio(f.mn),
     };
@@ -154,15 +154,13 @@ function crearPaso1({ almacen, reintento }) {
     const [activa] = activas.sort(masNueva);
     if (!activa) throw new ErrorBases('Todavía no hay bases activas del Paso 1. Las prepara y las activa quien administra la aplicación.');
     const bases = await basesDe(ciclo, activa.version);
-    const nuevos = filasNuevos.sort((a, b) => porTexto(a.fecha, b.fecha) || porTexto(a.clave, b.clave)).map(nuevoParaPantalla);
-    const traducir = traductor(bases.equivalencias);
-    const sinCarga = OV.armarModelo({ ...bases, nuevos, carga: [] });
+    const claves = crearClaves(bases, filasNuevos.sort((a, b) => porTexto(a.fecha, b.fecha) || porTexto(a.clave, b.clave)).map(nuevoParaPantalla));
     const listas = listasDe(bases);
     const foto = ultimaFoto(fotos);
     return {
-      versiones, version: activa.version, bases, nuevos, listas, foto, modelo: sinCarga,
-      ...cargasDeHoy(cargas, sinCarga, traducir),
-      anterior: anteriorDeFoto(foto, sinCarga, corteDe(listas), traducir),
+      versiones, version: activa.version, bases, claves, nuevos: claves.nuevos, listas, foto,
+      ...cargasDeHoy(cargas, claves.actual),
+      anterior: anteriorDeFoto(foto, claves, corteDe(listas)),
     };
   }
 
@@ -213,10 +211,8 @@ function crearPaso1({ almacen, reintento }) {
   }
 
   // Suma lo que mandó la pantalla a lo que hay guardado ahora. Solo cambian los campos tocados.
-  function fusionar(estado, { cambios, carga, nuevos }) {
-    const activos = new Set(estado.nuevos.filter((n) => n.activo === 'si').map((n) => n.clave));
-    const altas = nuevos.filter((n) => !activos.has(n.clave));
-    const omitidos = nuevos.filter((n) => activos.has(n.clave));
+  function fusionar(estado, pedido) {
+    const { cambios, carga, altas, omitidos } = ponerAlDia(pedido, estado);
     const deNuevo = (n, mas) => ({ nivel: 'rubro', clave: n.clave, anterior: null, ...mas });
     const guardado = (clave) => estado.cargas.find((c) => c.nivel === 'rubro' && c.clave === clave)?.valor;
     const kilos = (clave) => carga.find((c) => c.nivel === 'rubro' && c.clave === clave).valor;
@@ -227,8 +223,6 @@ function crearPaso1({ almacen, reintento }) {
       // Lo agregó otra persona con sus kilos: si son distintos, es un conflicto.
       ...omitidos.map((n) => deNuevo(n, { campo: 'valor', anterior: guardado(n.clave) === kilos(n.clave) ? kilos(n.clave) : null })),
     ];
-    const modelo = altas.length ? OV.armarModelo({ ...estado.bases, nuevos: [...estado.nuevos, ...altas], carga: [] }) : estado.modelo;
-    controlarClaves({ cambios: todos, carga }, modelo, estado.cargas);
 
     const r = OV.fusionarCarga(estado.cargas, todos, carga);
     const antes = new Map(estado.cargas.map((c) => [llave(c), c]));
@@ -237,26 +231,36 @@ function crearPaso1({ almacen, reintento }) {
     const filas = new Map();
     const registro = [];
     const guardar = (x) => filas.set(llave(x), x);
+    const deFila = (fila, campo) => oNulo(fila?.[campo === 'mnManual' ? 'mn_manual' : campo]);
+    const anotar = ({ nivel, clave }, previa, valores) => {
+      for (const campo of CAMPOS) {
+        const [anterior, nuevo] = [deFila(previa, campo), valores[campo] ?? null];
+        if (anterior !== nuevo) registro.push({ nivel, clave, campo, anterior, nuevo });
+      }
+    };
     for (const k of r.tocadas) {
       const previa = antes.get(k);
       const actual = despues.get(k);
       const { nivel, clave } = previa || actual || {};
       if (!nivel) continue; // se cargó y se borró sin guardar
-      const valores = Object.fromEntries(CAMPOS.map((c) => [c, oNulo(actual?.[c === 'mnManual' ? 'mn_manual' : c])]));
+      const valores = Object.fromEntries(CAMPOS.map((c) => [c, deFila(actual, c)]));
+      const viejas = estado.viejas.get(k) || [];
+      // Quedó igual: no se escribe, así sigue a nombre de quien la cargó.
+      if (previa && !viejas.length && CAMPOS.every((c) => deFila(previa, c) === valores[c])) continue;
       const borrado = Object.values(valores).every((v) => v === null);
       const { mnManual, ...resto } = valores;
       guardar({ nivel, clave, ...resto, mn_manual: mnManual, borrado });
-      for (const vieja of estado.viejas.get(k) || []) guardar({ ...vieja, borrado: true });
-
-      if (previa?.antes) registro.push({ nivel, clave, campo: 'clave', anterior: previa.antes, nuevo: clave });
+      for (const { guardada, mudada } of viejas) {
+        guardar({ nivel: guardada.nivel, clave: guardada.clave, borrado: true });
+        registro.push({ nivel, clave, campo: 'clave', anterior: guardada.clave, nuevo: clave });
+        // Lo que decía se pierde, salvo que ya fuera lo que se leía con la clave nueva.
+        if (!mudada && !r.tocadas.includes(llave(guardada))) anotar(guardada, guardada, {});
+      }
       if (claveAlta.has(k)) {
         registro.push({ nivel, clave, campo: 'nuevo', anterior: null, nuevo: valores.valor });
         continue;
       }
-      for (const campo of CAMPOS) {
-        const anterior = oNulo(previa?.[campo === 'mnManual' ? 'mn_manual' : campo]);
-        if (anterior !== valores[campo]) registro.push({ nivel, clave, campo, anterior, nuevo: valores[campo] });
-      }
+      anotar({ nivel, clave }, previa, valores);
     }
     return {
       filas: { paso1_cargas: [...filas.values()], paso1_nuevos: altas.map((n) => ({ ...n, id_rubro: oNulo(n.id_rubro), activo: true })) },

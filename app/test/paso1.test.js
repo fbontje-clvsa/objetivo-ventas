@@ -536,7 +536,8 @@ test('equivalencias: al cambiar o borrar una carga traducida, la vieja no vuelve
   await paso1.guardar(ctx('ana'), pedidoDe(estado, [['rubro', A, 'valor', null]]));
   assert.deepEqual(cargado(await paso1.getEstado(ctx())), {});
   const [primero] = (await almacen.leer('guardados', { ciclo: CICLO, usuario: 'ana@example.com' }));
-  assert.deepEqual(primero.resumen.cambios[0], { nivel: 'rubro', clave: A, campo: 'clave', anterior: 'L0|S0|VIEJO', nuevo: A });
+  assert.deepEqual(primero.resumen.cambios, [
+    { nivel: 'rubro', clave: A, campo: 'clave', anterior: 'L0|S0|VIEJO', nuevo: A }, { nivel: 'rubro', clave: A, campo: 'valor', anterior: 0.7, nuevo: 0.2 }]);
 });
 
 test('equivalencias mal cargadas o en círculo: la carga queda como está', async () => {
@@ -544,6 +545,242 @@ test('equivalencias mal cargadas o en círculo: la carga queda como está', asyn
   await sembrar(almacen, { paso1_cargas: [{ nivel: 'rubro', clave: 'L0|S0|VIEJO', valor: 0.7 }] }, { PASO1: 1 });
   await conReglas(almacen, ['rubro', 'L0|S0|VIEJO', 'L0|S0|OTRO'], ['rubro', 'L0|S0|OTRO', 'L0|S0|VIEJO'], ['rubro', 'L0', A], ['otro', 'x', 'y'], [null, 3, {}]);
   assert.deepEqual(cargado(await paso1.getEstado(ctx())), { 'rubro:L0|S0|VIEJO': 0.7 });
+});
+
+// --- rubros agregados a mano cuando cambian las bases ------------------------------
+
+const totalDe = (estado) => OV.calcular(OV.armarModelo(estado)).filas.find((f) => f.nivel === 'total').kg2027;
+const kilosDe = (filas) => Object.fromEntries(filas.map((f) => [f.clave, Math.round(f.kg * 100) / 100]));
+const NUEVO = 'NUEVO|L1|S1|NUEVO';
+
+// Bases nuevas con las claves cambiadas por `mudar`, y con otros rubros si hace falta.
+async function rebautizar(almacen, version, mudar, filasDeReglas, sumar = []) {
+  const datos = DATOS.map((d) => ({ ...d, ...Object.fromEntries(['clave', 'linea', 'sublinea', 'rubro'].map((c, i) => [c, i ? mudar(d.clave).split('|')[i - 1] : mudar(d.clave)])) }));
+  await activar(almacen, version, { datos: [...datos, ...sumar], ...reglas(...filasDeReglas) });
+  await sembrar(almacen, { bases_versiones: [{ paso: 1, version: version - 1, estado: 'lista' }] });
+}
+
+test('un rubro agregado a mano no frena la mudanza de la carga de su línea o sublínea', async () => {
+  const casos = {
+    'línea': [['linea', 'L1'], (c) => c.replace(/^L1\|/, 'L9|'), [['prefijo', 'L1', 'L9']], ['L9', 'S1'], 'L9'],
+    'línea en cadena': [['linea', 'L1'], (c) => c.replace(/^L1\|/, 'L9|'), [['prefijo', 'L1', 'L5'], ['prefijo', 'L5', 'L9']], ['L9', 'S1'], 'L9'],
+    'sublínea': [['sublinea', 'L1|S1'], (c) => c.replace(/^L1\|S1\|/, 'L1|T1|'), [['prefijo', 'L1|S1', 'L1|T1']], ['L1', 'T1'], 'L1|T1'],
+    'sublínea a otra línea, en cadena': [['sublinea', 'L1|S1'], (c) => c.replace(/^L1\|S1\|/, 'L9|T1|'),
+      [['prefijo', 'L1|S1', 'L1|S5'], ['prefijo', 'L1|S5', 'L9|T1']], ['L9', 'T1'], 'L9|T1'],
+    'sublínea con la regla de su línea': [['sublinea', 'L1|S1'], (c) => c.replace(/^L1\|/, 'L9|'), [['prefijo', 'L1', 'L9']], ['L9', 'S1'], 'L9|S1'],
+  };
+  for (const [que, [[nivel, clave], mudar, filasDeReglas, lugar, claveNueva]] of Object.entries(casos)) {
+    const { almacen, paso1 } = await preparar();
+    await paso1.agregarRubro(ctx(), altaDe(await paso1.getEstado(ctx()), { kg: 10 }));
+    await paso1.guardar(ctx(), pedidoDe(await paso1.getEstado(ctx()), [[nivel, clave, 'valor', 0.2]]));
+    const antes = await paso1.getEstado(ctx());
+    const foto = await paso1.fotoPaso1(ctx());
+    await rebautizar(almacen, 2, mudar, filasDeReglas);
+
+    const despues = await paso1.getEstado(ctx());
+    assert.equal(totalDe(despues), totalDe(antes), que);
+    assert.deepEqual(cargado(despues), { [`${nivel}:${claveNueva}`]: 0.2, [`rubro:${NUEVO}`]: '10 kg' }, que);
+    const [n] = despues.nuevos;
+    assert.deepEqual([n.clave, n.linea, n.sublinea], [NUEVO, ...lugar], `${que}: se muda de lugar, no de clave`);
+    const esperado = Object.fromEntries(Object.entries(kilosDe(foto.filas)).map(([c, kg]) => [c === NUEVO ? c : mudar(c), kg]));
+    assert.equal(esperado[mudar(A)], 1200);
+    assert.deepEqual(kilosDe((await paso1.fotoPaso1(ctx())).filas), esperado, que);
+    assert.deepEqual(despues.anterior.filter((a) => a.clave === NUEVO).map((a) => [a.linea, a.sublinea]), [lugar], que);
+    assert.equal((await almacen.leer('paso1_nuevos', { ciclo: CICLO }))[0].linea, 'L1', 'lo guardado no se reescribe');
+  }
+});
+
+test('la carga de una sublínea que solo tiene rubros agregados a mano acompaña a su línea', async () => {
+  const { almacen, paso1 } = await preparar();
+  await paso1.agregarRubro(ctx(), altaDe(await paso1.getEstado(ctx()), { sublinea: 'S77', kg: 10 }));
+  await paso1.guardar(ctx(), pedidoDe(await paso1.getEstado(ctx()), [['sublinea', 'L1|S77', 'valor', 0.2]]));
+  // Con la línea en las bases, una regla vieja que la nombra no la mueve.
+  await rebautizar(almacen, 2, (c) => c, [['prefijo', 'L1', 'L9']], [rubro('L9|S1|Z', 6, {})]);
+  assert.equal((await paso1.getEstado(ctx())).nuevos[0].linea, 'L1');
+  assert.ok('sublinea:L1|S77' in cargado(await paso1.getEstado(ctx())));
+  await rebautizar(almacen, 3, (c) => c.replace(/^L1\|/, 'L9|'), [['prefijo', 'L1', 'L9']]);
+  const estado = await paso1.getEstado(ctx());
+  assert.deepEqual(cargado(estado), { 'sublinea:L9|S77': 0.2, 'rubro:NUEVO|L1|S77|NUEVO': '10 kg' });
+  assert.equal(OV.armarModelo(estado).indice.has('L1'), false);
+});
+
+test('un rubro que ya está en las bases no se agrega a mano, tampoco por su nombre viejo', async () => {
+  const { almacen, paso1 } = await preparar();
+  const abierto = await paso1.getEstado(ctx());
+  const deBases = altaDe(abierto, { rubro: 'A', kg: 100 });
+  await rechaza(paso1.agregarRubro(ctx(), deBases), /^El rubro ya existe/);
+  await assert.rejects(paso1.importar(ctx(), { cambios: deBases.cambios, nuevos: [deBases.nuevo], carga: deBases.carga }), (e) => {
+    assert.match(e.message, /El rubro ya existe/);
+    assert.deepEqual(e.claves, [{ nivel: 'rubro', clave: 'NUEVO|L1|S1|A' }]);
+    return true;
+  });
+  await rebautizar(almacen, 2, (c) => (c === A ? 'L1|S1|AA' : c), [['rubro', A, 'L1|S1|AA']]);
+  await rechaza(paso1.agregarRubro(ctx(), deBases), /^El rubro ya existe/);
+  assert.equal((await almacen.leer('paso1_nuevos', { ciclo: CICLO })).length, 0);
+  // Lo que se vende solo afuera no lleva objetivo: el del mercado interno se agrega a mano.
+  await paso1.agregarRubro(ctx(), altaDe(abierto, { linea: 'L2', sublinea: 'S9', rubro: 'X', kg: 5 }));
+});
+
+test('un rubro ya agregado a mano se reconoce aunque su línea haya cambiado de nombre', async () => {
+  const { almacen, paso1 } = await preparar();
+  const alta = altaDe(await paso1.getEstado(ctx()), { kg: 100 });
+  await paso1.agregarRubro(ctx('beto'), alta);
+  await rebautizar(almacen, 2, (c) => c.replace(/^L1\|/, 'L9|'), [['prefijo', 'L1', 'L9']]);
+  const deNuevo = altaDe(await paso1.getEstado(ctx()), { linea: 'L9', kg: 300 });
+  await rechaza(paso1.agregarRubro(ctx(), deNuevo), /^El rubro ya existe/);
+  const r = await paso1.importar(ctx('ana'), { cambios: deNuevo.cambios, nuevos: [deNuevo.nuevo], carga: deNuevo.carga });
+  assert.equal(r.nuevosOmitidos, 1);
+  assert.deepEqual(r.conflictos.map((c) => [c.clave, c.enHoja]), [[NUEVO, 100]]);
+  assert.deepEqual(cargado(await paso1.getEstado(ctx())), { [`rubro:${NUEVO}`]: '300 kg' });
+});
+
+test('un rubro agregado a mano que después aparece en las bases: cuenta uno solo y con su carga', async () => {
+  const enBases = (nombre, mas) => rubro(`L1|S1|${nombre}`, 6, { est_2026: 40, pm_2026: 40, ...mas });
+  for (const [que, fila, filasDeReglas] of [
+    ['mismo nombre', enBases('NUEVO'), []],
+    ['con otro nombre', enBases('NUEVO2'), [['rubro', 'L1|S1|NUEVO', 'L1|S1|NUEVO2']]],
+  ]) {
+    const { almacen, paso1 } = await preparar();
+    await paso1.agregarRubro(ctx('beto'), altaDe(await paso1.getEstado(ctx()), { kg: 100 }));
+    const antes = await paso1.getEstado(ctx());
+    await paso1.fotoPaso1(ctx());
+    await rebautizar(almacen, 2, (c) => c, filasDeReglas, [fila]);
+    let estado = await paso1.getEstado(ctx());
+    assert.equal(totalDe(estado), totalDe(antes), que);
+    assert.deepEqual(cargado(estado), { [`rubro:${fila.clave}`]: '100 kg' }, que);
+    assert.equal(estado.carga[0].usuario, 'beto@example.com');
+    assert.deepEqual(estado.nuevos, []);
+    assert.equal((await almacen.leer('paso1_nuevos', { ciclo: CICLO })).length, 1);
+    // Estaba en la foto anterior con la clave de los agregados: no es un producto a lanzar.
+    const kg = kilosDe((await paso1.fotoPaso1(ctx())).filas);
+    assert.equal(kg[fila.clave], 100, que);
+    assert.equal(NUEVO in kg, false);
+    // Una página abierta de antes sigue nombrando la clave vieja.
+    const r = await paso1.guardar(ctx('ana'), pedidoDe(antes, [['rubro', NUEVO, 'valor', 120]]));
+    assert.deepEqual(r.conflictos, []);
+    estado = await paso1.getEstado(ctx());
+    assert.deepEqual(cargado(estado), { [`rubro:${fila.clave}`]: '120 kg' });
+    await paso1.guardar(ctx('ana'), pedidoDe(estado, [['rubro', fila.clave, 'valor', null], ['rubro', fila.clave, 'modo', null]]));
+    assert.deepEqual(cargado(await paso1.getEstado(ctx())), {}, 'al borrarla no vuelve la vieja');
+  }
+});
+
+test('si el de las bases ya tiene carga propia, vale esa y la del agregado queda a la vista', async () => {
+  const { almacen, paso1 } = await preparar();
+  await paso1.agregarRubro(ctx('beto'), altaDe(await paso1.getEstado(ctx()), { kg: 100 }));
+  const clave = 'L1|S1|NUEVO';
+  await sembrar(almacen, { paso1_cargas: [{ nivel: 'rubro', clave, valor: 0.5 }] }, { PASO1: 1 });
+  await rebautizar(almacen, 2, (c) => c, [], [rubro(clave, 6, { est_2026: 40 })]);
+  const estado = await paso1.getEstado(ctx());
+  assert.deepEqual(cargado(estado), { [`rubro:${clave}`]: 0.5, [`rubro:${NUEVO}`]: '100 kg' });
+  assert.equal(totalDe(estado), 1000 + 500 + 120 + 200 + 60);
+});
+
+test('un agregado a mano que en las bases figura discontinuado sigue contando', async () => {
+  const { almacen, paso1 } = await preparar();
+  await paso1.agregarRubro(ctx(), altaDe(await paso1.getEstado(ctx()), { kg: 100 }));
+  const antes = totalDe(await paso1.getEstado(ctx()));
+  await rebautizar(almacen, 2, (c) => c, [], [rubro('L1|S1|NUEVO', 6, { estado: 'disc' })]);
+  assert.equal(totalDe(await paso1.getEstado(ctx())), antes);
+});
+
+// --- páginas abiertas con bases viejas ---------------------------------------------
+
+test('una página abierta antes de activar bases: sus claves se traducen y entra todo', async () => {
+  const { almacen, paso1 } = await preparar();
+  await paso1.guardar(ctx('beto'), pedidoDe(await paso1.getEstado(ctx()), [['rubro', B, 'valor', 0.05]]));
+  const vieja = await paso1.getEstado(ctx());
+  await rebautizar(almacen, 2, (c) => c.replace(/^L1\|/, 'L9|'), [['prefijo', 'L1', 'L9']]);
+  const base = pedidoDe(vieja, [['rubro', A, 'valor', 0.1], ['rubro', B, 'valor', null], ['linea', 'L1', 'valor', 0.3], ['rubro', D, 'valor', 0.4]]);
+  const n = altaDe(vieja, { kg: 50 });
+  const r = await paso1.importar(ctx('ana'), { cambios: [...base.cambios, n.log], nuevos: [n.nuevo], carga: [...base.carga, ...n.carga] });
+  assert.deepEqual(r, { ok: true, conflictos: [], nuevosOmitidos: 0 });
+  const estado = await paso1.getEstado(ctx());
+  assert.deepEqual(cargado(estado), { 'rubro:L9|S1|A': 0.1, 'linea:L9': 0.3, [`rubro:${D}`]: 0.4, 'rubro:NUEVO|L9|S1|NUEVO': '50 kg' });
+  assert.deepEqual([estado.nuevos[0].clave, estado.nuevos[0].linea], ['NUEVO|L9|S1|NUEVO', 'L9']);
+});
+
+test('si una clave no existe más, el error trae cuáles y no se guarda nada; sin ellas entra el resto', async (t) => {
+  const { almacen, paso1 } = await preparar();
+  const { llamar } = await levantar(t, almacen);
+  const vieja = await paso1.getEstado(ctx());
+  await activar(almacen, 2, { datos: DATOS.filter((d) => ![B, D].includes(d.clave)).map((d) => (d.clave === C ? { ...d, estado: 'disc' } : d)) });
+  await sembrar(almacen, { bases_versiones: [{ paso: 1, version: 1, estado: 'lista' }] });
+  const cambios = [['rubro', A, 'valor', 0.1], ['rubro', B, 'valor', 0.2], ['rubro', C, 'valor', 0.3], ['rubro', D, 'valor', 0.4], ['rubro', D, 'base', 'PM 2026']];
+  const r = await llamar('ana', 'guardar', [pedidoDe(vieja, cambios)]);
+  assert.equal(r.status, 400);
+  assert.equal(r.codigo, 'pedido');
+  assert.deepEqual(r.claves, [B, C, D].map((clave) => ({ nivel: 'rubro', clave })));
+  assert.match(r.error, /no están en las bases de hoy/);
+  assert.match(r.error, /No se guardó nada/);
+  assert.doesNotMatch(r.error, /Recargá/);
+  assert.equal((await almacen.leer('paso1_cargas', { ciclo: CICLO })).length, 0);
+  assert.equal((await llamar('ana', 'guardar', [pedidoDe(vieja, cambios.slice(0, 1))])).status, 200);
+  assert.deepEqual(cargado(await paso1.getEstado(ctx())), { [`rubro:${A}`]: 0.1 });
+});
+
+test('dos claves de una página vieja que hoy son el mismo rubro: se avisa, no se elige una', async () => {
+  const { almacen, paso1 } = await preparar();
+  const vieja = await paso1.getEstado(ctx());
+  await activar(almacen, 2, { datos: DATOS.filter((d) => d.clave !== B), ...reglas(['rubro', B, A]) });
+  await sembrar(almacen, { bases_versiones: [{ paso: 1, version: 1, estado: 'lista' }] });
+  await assert.rejects(paso1.guardar(ctx(), pedidoDe(vieja, [['rubro', A, 'valor', 0.1], ['rubro', B, 'valor', 0.2]])), (e) => {
+    assert.match(e.message, /mismo rubro/);
+    assert.deepEqual(e.claves, [{ nivel: 'rubro', clave: A }, { nivel: 'rubro', clave: B }]);
+    return true;
+  });
+  assert.equal((await almacen.leer('paso1_cargas', { ciclo: CICLO })).length, 0);
+});
+
+test('borrar una carga que quedó sin lugar borra esa, no la del rubro que la reemplazó', async () => {
+  const { almacen, paso1 } = await preparar();
+  await sembrar(almacen, { paso1_cargas: [{ nivel: 'rubro', clave: 'L0|S0|VIEJO', valor: 0.7 }, { nivel: 'rubro', clave: A, valor: 0.1 }] }, { PASO1: 1 });
+  await conReglas(almacen, ['rubro', 'L0|S0|VIEJO', A]);
+  await paso1.guardar(ctx(), { cambios: [{ nivel: 'rubro', clave: 'L0|S0|VIEJO', campo: 'valor', anterior: 0.7 }], carga: [] });
+  assert.deepEqual(cargado(await paso1.getEstado(ctx())), { [`rubro:${A}`]: 0.1 });
+});
+
+// --- registro y autoría --------------------------------------------------------------
+
+test('cada carga vieja que se da de baja queda en el registro, con lo que decía', async () => {
+  const { almacen, paso1 } = await preparar();
+  await sembrar(almacen, {
+    paso1_cargas: [{ nivel: 'rubro', clave: 'L0|S0|VIEJO', base: 'PM 2026', valor: 0.7 }, { nivel: 'rubro', clave: 'L0|S0|OTRO', modo: 'kg', valor: 90 }, { nivel: 'rubro', clave: A, valor: 0.1 }],
+  }, { PASO1: 1 });
+  await conReglas(almacen, ['rubro', 'L0|S0|VIEJO', A], ['rubro', 'L0|S0|OTRO', A]);
+  await paso1.guardar(ctx('ana'), pedidoDe(await paso1.getEstado(ctx()), [['rubro', A, 'valor', 0.2]]));
+  assert.deepEqual(cargado(await paso1.getEstado(ctx())), { [`rubro:${A}`]: 0.2 });
+  const [g] = await almacen.leer('guardados', { ciclo: CICLO, usuario: 'ana@example.com' });
+  const orden = (x) => x.map((c) => JSON.stringify([c.clave, c.campo, c.anterior, c.nuevo])).sort();
+  assert.deepEqual(orden(g.resumen.cambios), orden([
+    { clave: A, campo: 'valor', anterior: 0.1, nuevo: 0.2 },
+    { clave: A, campo: 'clave', anterior: 'L0|S0|VIEJO', nuevo: A }, { clave: A, campo: 'clave', anterior: 'L0|S0|OTRO', nuevo: A },
+    { clave: 'L0|S0|VIEJO', campo: 'base', anterior: 'PM 2026', nuevo: null }, { clave: 'L0|S0|VIEJO', campo: 'valor', anterior: 0.7, nuevo: null },
+    { clave: 'L0|S0|OTRO', campo: 'modo', anterior: 'kg', nuevo: null }, { clave: 'L0|S0|OTRO', campo: 'valor', anterior: 90, nuevo: null },
+  ]));
+});
+
+test('guardar lo mismo no escribe la carga, salvo que haya que pasarla a su clave nueva', async () => {
+  const { almacen, paso1 } = await preparar();
+  await sembrar(almacen, { paso1_cargas: [{ nivel: 'rubro', clave: 'L0|S0|VIEJO', valor: 0.7 }, { nivel: 'rubro', clave: D, valor: 0.1 }] }, { PASO1: 1 });
+  await conReglas(almacen, ['rubro', 'L0|S0|VIEJO', A]);
+  const igual = (clave, valor) => ({ cambios: [{ nivel: 'rubro', clave, campo: 'valor', anterior: valor }], carga: [{ nivel: 'rubro', clave, base: '', modo: '', valor, mn_manual: '' }] });
+  await paso1.guardar(ctx('ana'), igual(D, 0.1));
+  await paso1.guardar(ctx('ana'), igual(A, 0.7));
+  const estado = await paso1.getEstado(ctx());
+  assert.deepEqual(estado.carga.map((c) => [c.clave, c.valor, c.usuario]), [[A, 0.7, 'ana@example.com'], [D, 0.1, 'semilla@example.com']]);
+});
+
+test('importar un rubro que ya agregó otro, con los mismos kilos, no cambia de quién es', async () => {
+  const { almacen, paso1 } = await preparar();
+  const alta = altaDe(await paso1.getEstado(ctx()), { kg: 100 });
+  await paso1.agregarRubro(ctx('beto'), alta);
+  const filas = (await almacen.leer('paso1_cargas', { ciclo: CICLO })).length;
+  await paso1.importar(ctx('ana'), { cambios: alta.cambios, nuevos: [alta.nuevo], carga: alta.carga });
+  assert.equal((await paso1.getEstado(ctx())).carga[0].usuario, 'beto@example.com');
+  assert.equal((await almacen.leer('paso1_cargas', { ciclo: CICLO })).length, filas);
+  const [g] = await almacen.leer('guardados', { ciclo: CICLO, usuario: 'ana@example.com' });
+  assert.deepEqual(g.resumen.cambios, []);
 });
 
 // --- fotos y versión anterior ----------------------------------------------------

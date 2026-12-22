@@ -115,20 +115,4 @@ function leerPedido(pedido, { nuevos: conNuevos = false } = {}) {
   return { cambios, carga: [...carga.values()], nuevos, filas: cruda.length };
 }
 
-// Las claves tocadas tienen que poder recibir carga en las bases de hoy. Borrar siempre se
-// puede: también lo que quedó guardado de un rubro que ya no está.
-function controlarClaves({ cambios, carga }, modelo, previas) {
-  const conFila = new Set(carga.map(llave));
-  const guardadas = new Set(previas.map(llave));
-  for (const c of cambios) {
-    if (c.nivel === 'general') continue;
-    const borra = !conFila.has(llave(c));
-    if (borra && guardadas.has(llave(c))) continue;
-    const nodo = modelo.indice.get(c.clave);
-    if (!nodo || nodo.nivel !== c.nivel) mal(`${c.clave} no está en las bases de hoy: puede que se hayan actualizado. Recargá la página y volvé a cargarlo.`);
-    if (nodo.soloMe) mal(`${c.clave} vende solo en el mercado externo: no lleva carga.`);
-    if (nodo.estado === 'disc' && !borra) mal(`${c.clave} está discontinuado: no lleva carga.`);
-  }
-}
-
-module.exports = { leerPedido, controlarClaves, lista, MAXIMO, CAMPOS };
+module.exports = { leerPedido, lista, MAXIMO, CAMPOS };

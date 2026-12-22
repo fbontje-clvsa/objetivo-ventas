@@ -9,11 +9,13 @@
   const PLAZO = 180_000;
   const REINTENTAR = [502, 503, 504];
 
-  // `incierto`: puede haberse guardado aunque se informe un error.
-  function fallo(mensaje, codigo, incierto = false) {
+  // `incierto`: puede haberse guardado aunque se informe un error. `claves`: qué filas no
+  // sirven, si el servidor lo dice.
+  function fallo(mensaje, codigo, incierto = false, claves = undefined) {
     const error = new Error(mensaje);
     error.codigo = codigo;
     error.incierto = incierto;
+    error.claves = claves;
     return error;
   }
 
@@ -40,7 +42,7 @@
     const recargar = 'para ver qué quedó guardado. Al recargar se pierde lo que no se haya guardado.';
     return fallo(error.codigo === 'ingreso'
       ? `Tu sesión venció. ${duda}volvé a entrar en otra pestaña y después recargá la página ${recargar}`
-      : `${duda}recargá la página ${recargar} El último intento falló con este aviso: ${error.message}`, error.codigo, true);
+      : `${duda}recargá la página ${recargar} El último intento falló con este aviso: ${error.message}`, error.codigo, true, error.claves);
   }
 
   // Qué pasó con un intento: {valor}, {error} o {reintentar: true}.
@@ -66,7 +68,7 @@
     }
     avisoSesion(false);
     if (r.ok) return { valor: json.resultado };
-    return { error: json ? fallo(json.error, json.codigo) : fallo(`El servidor no pudo responder (${r.status}). Probá de nuevo en un rato.`, 'interno') };
+    return { error: json ? fallo(json.error, json.codigo, false, json.claves) : fallo(`El servidor no pudo responder (${r.status}). Probá de nuevo en un rato.`, 'interno') };
   }
 
   async function llamar(metodo, args) {
