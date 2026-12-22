@@ -171,8 +171,11 @@
   }
   /** Celdas ya confirmadas: su texto no se vuelve a tomar ni se conserva. */
   const confirmadas = new WeakSet();
+  /** Por celda, lo que se veía al empezar a escribir: { texto, visto }. Pasa a la celda nueva al redibujar con algo a medio
+   *  escribir: el texto se toma en la unidad que se estaba viendo, aunque otra persona haya cambiado la fila. */
+  const origen = new WeakMap();
   let redibujando = false;
-  const sinConfirmar = x => !!x && !!x.dataset && !!x.dataset.campo && !confirmadas.has(x) && x.value !== x.defaultValue;
+  const sinConfirmar = x => origen.has(x) && !confirmadas.has(x) && x.value !== origen.get(x).texto;
   /** Redibujar reemplaza los controles: el foco vuelve al que lo tenía, así se puede seguir con el teclado. En una celda
    *  vuelve también lo que se estaba escribiendo, con el cursor donde estaba. */
   function conFoco(dibujar) {
@@ -188,10 +191,18 @@
     const e = enfocar(x => firma(x) === previa);
     if (texto !== null && !(e && e.dataset.campo)) toast('La celda donde estabas escribiendo ya no está. Habías escrito: ' + texto, true);
     if (!e || !e.dataset.campo) return;
-    if (texto !== null) e.value = texto;
+    if (texto !== null) {
+      const antes = origen.get(a), ahora = origen.get(e);
+      e.value = texto;
+      origen.set(e, antes);
+      if (!mismoVisto(antes.visto, ahora.visto)) toast('Otra persona cambió esta celda: ahora tiene ' + textoVisto(ahora.visto) + '. Lo que estás escribiendo se toma como ' +
+        ('mnManual' in antes.visto ? 'margen' : antes.visto.modo === 'kg' ? 'kilos' : '%') + '.', true);
+    }
     if (cursor && e.value === valor) e.setSelectionRange(...cursor); else e.select();
     if (texto !== null) actualizarEstadoGuardado();
   }
+  const mismoVisto = (a, b) => ('mnManual' in a ? a.mnManual === b.mnManual : OV.mismoPar(a, b));
+  const textoVisto = v => ('mnManual' in v ? (v.mnManual === null ? 'sin margen a mano' : fmtCampo('mnManual', v.mnManual)) : textoPar(v));
   function enfocar(cual) {
     const e = [...document.querySelectorAll('#app button, #app input, #app select, #app [tabindex]')].find(cual);
     if (e) e.focus({ preventScroll: true });
@@ -341,11 +352,12 @@
   function pctSalida(s) { const n = numDesdeInput(s); return n === null || n === NO_ENTENDIDO ? n : n / 100; }
 
   // ---------- cambios ----------
-  function cambiar(nivel, clave, campo, valor) {
+  /** `visto`: lo que mostraba la celda (modo y valor juntos). El cambio se arma sobre eso y no sobre lo que haya hoy. */
+  function cambiar(nivel, clave, campo, valor, visto) {
     if (estado.soloLectura) { toast('Solo lectura: no podés cargar cambios', true); trasCambio(); return; }
     if (valor === NO_ENTENDIDO) { toast('No entendí el número; se mantiene el valor anterior', true); trasCambio(); return; }
     try {
-      const r = OV.aplicarCambio(estado.modelo, { nivel, clave, campo, valor });
+      const r = OV.aplicarCambio(visto ? OV.conVisto(estado.modelo, nivel, clave, visto) : estado.modelo, { nivel, clave, campo, valor });
       if (r.log.anterior === r.log.nuevo) { trasCambio(); return; }
       reincorporar(apartado(nivel, clave));        // lo está corrigiendo: vuelve a contar para guardar
       estado.modelo = r.modelo;
@@ -1144,6 +1156,7 @@
     if (!editable) { if (campo === 'mnManual' && f.mn !== null) td.textContent = OV.fmtNum(f.mn, 0); return td; }
     const carga = f.carga;
     if (estado.soloLectura) return celdaLectura(td, f, campo, carga);
+    const par = OV.parDe(carga);
     const nombrar = que => ({ 'aria-label': que + ' de ' + f.nombre, 'data-foco': campo + '|' + f.nivel + '|' + f.clave });
     if (campo === 'base') {
       const s = el('select', Object.assign(nombrar('Base'), { class: carga.base ? 'propio' : '',
@@ -1153,7 +1166,7 @@
       td.appendChild(s);
     } else if (campo === 'modo') {
       if (f.nivel !== 'rubro') { td.textContent = '%'; td.classList.add('muted'); return td; }
-      const s = el('select', Object.assign(nombrar('Modo'), { class: carga.modo ? 'propio' : '', onchange: ev => cambiar(nivelCarga, f.clave, 'modo', ev.target.value) }),
+      const s = el('select', Object.assign(nombrar('Modo'), { class: carga.modo ? 'propio' : '', onchange: ev => cambiar(nivelCarga, f.clave, 'modo', ev.target.value, par) }),
         estado.modelo.modos.map(m => el('option', { value: m, text: m })));
       s.value = carga.modo || '%';
       td.appendChild(s);
@@ -1163,7 +1176,7 @@
       const inp = el('input', Object.assign(nombrar('Valor'), { class: propio ? 'propio' : '', placeholder: f.nivel === 'rubro' && !esKg && f.valorEf !== null ? pctEntrada(f.valorEf) : (esKg ? 'kg' : '%'),
         value: propio ? (esKg ? String(carga.valor).replace('.', ',') : pctEntrada(carga.valor)) : '' }));
       inp.title = esKg ? `Kilos ${T.ciclo}` : 'Porcentaje sobre la base (5 = 5 %)';
-      confirmarConTeclado(inp, campo, v => cambiar(nivelCarga, f.clave, 'valor', esKg ? numDesdeInput(v) : pctSalida(v)));
+      confirmarConTeclado(inp, campo, par, (v, visto) => cambiar(nivelCarga, f.clave, 'valor', visto.modo === 'kg' ? numDesdeInput(v) : pctSalida(v), visto));
       td.appendChild(inp);
     } else if (campo === 'mnManual') {
       if (f.nivel !== 'rubro') { td.textContent = f.mn === null ? '' : OV.fmtNum(f.mn, 0); td.classList.remove('edit'); td.classList.add('num'); return td; }
@@ -1171,7 +1184,7 @@
       const inp = el('input', Object.assign(nombrar('Margen $/kg'), { class: propio ? 'propio' : '', placeholder: f.mn === null ? 'sin margen' : OV.fmtNum(f.mn, 0),
         value: propio ? String(carga.mnManual).replace('.', ',') : '' }));
       inp.title = 'Margen $/kg (vacío = el del último mes)';
-      confirmarConTeclado(inp, campo, v => cambiar(nivelCarga, f.clave, 'mnManual', numDesdeInput(v)));
+      confirmarConTeclado(inp, campo, { mnManual: propio ? carga.mnManual : null }, (v, visto) => cambiar(nivelCarga, f.clave, 'mnManual', numDesdeInput(v), visto));
       td.appendChild(inp);
     }
     return td;
@@ -1196,12 +1209,19 @@
   }
   /** Enter confirma y salta a la misma columna de la fila de abajo (Shift+Enter, a la de arriba), como en Excel; Tab, a la
    *  celda de al lado. Confirmar redibuja la grilla: el destino se busca de nuevo, y cada campo confirma una sola vez. */
-  function confirmarConTeclado(inp, campo, confirmar) {
+  function confirmarConTeclado(inp, campo, visto, confirmar) {
+    origen.set(inp, { texto: inp.defaultValue, visto });
     const cambio = () => sinConfirmar(inp);
-    const aplicar = () => { if (!redibujando && cambio()) { confirmadas.add(inp); confirmar(inp.value); } };
+    const aplicar = () => { if (!redibujando && cambio()) { confirmadas.add(inp); confirmar(inp.value, origen.get(inp).visto); } };
     inp.dataset.campo = campo;
-    inp.addEventListener('change', aplicar);
-    inp.addEventListener('blur', aplicar);          // un texto que repuso conFoco no dispara change
+    // Al cambiar de ventana o pestaña el navegador también manda change y blur, pero la celda sigue siendo la activa: ahí
+    // todavía se está escribiendo. Un texto que repuso conFoco no dispara change, y lo toma el blur.
+    inp.addEventListener('change', () => { if (document.activeElement !== inp) aplicar(); });
+    inp.addEventListener('blur', () => {
+      if (document.activeElement === inp || redibujando || confirmadas.has(inp)) return;
+      if (cambio()) aplicar();
+      else if (inp.value !== inp.defaultValue) trasCambio();      // dejó su texto como estaba: se muestra lo que hay hoy
+    });
     inp.addEventListener('input', actualizarEstadoGuardado);
     inp.addEventListener('keydown', ev => {
       if (ev.key !== 'Enter' && !(ev.key === 'Tab' && cambio())) return;
@@ -1220,7 +1240,7 @@
   function apartado(nivel, clave) { return estado.apartados.find(a => a.nivel === nivel && a.clave === clave); }
   /** El modelo con esos cambios puestos, o null si alguno ya no se puede cargar. */
   function conCambios(modelo, cambios) {
-    try { return cambios.reduce((m, c) => OV.aplicarCambio(m, { nivel: c.nivel, clave: c.clave, campo: c.campo, valor: c.nuevo }).modelo, modelo); } catch (e) { return null; }
+    try { return OV.reponerCambios(modelo, cambios); } catch (e) { return null; }
   }
   /** Lo que no se pudo guardar vuelve a contar entre los cambios por guardar. */
   function reincorporar(a) {
@@ -1249,7 +1269,7 @@
     cambios.forEach(c => filas.set(deFila(c), (filas.get(deFila(c)) || []).concat(c)));
     return [...filas.values()];
   }
-  /** Pone lo que falta guardar sobre un modelo recién leído. El "anterior" no se toca: es lo que vio quien cargó, y si
+  /** Pone lo que falta guardar sobre un modelo recién leído. Lo "anterior" y lo "visto" no se tocan: es lo que vio quien cargó, y si
    *  otra persona lo cambió en el medio el servidor lo informa. Lo que ya no tiene dónde ir se aparta, no se pierde. */
   function reponerCambios() {
     porFila(estado.cambios).forEach(cs => {
@@ -1276,7 +1296,7 @@
     } else {
       estado.aviso = null;
       if (await releer('Se guardó', enviados, enviada)) toast('Guardado');
-      avisarConflictos(res);
+      avisarConflictos(res, enviados);
       estado.inciertos.clear();
     }
     estado.guardando = false;
@@ -1326,19 +1346,32 @@
     if (campo === 'valor') return pctEntrada(v) + ' %';
     return campo === 'mnManual' ? String(v).replace('.', ',') : String(v);
   }
+  function textoPar(p) { return p.valor === null ? 'sin valor' : fmtCampo('valor', p.valor, p.modo); }
   /** Lo que otra persona guardó mientras la página estaba abierta y ahora quedó distinto. Si quedó igual no hay nada que
-   *  avisar: pasa también al repetir un guardado que ya había entrado. */
-  function avisarConflictos(res) {
-    // lo que quedó guardado, no lo que se siguió cargando
-    const guardada = c => estado.guardada.get(deFila(c)) || {};
-    const queda = c => { const v = guardada(c)[c.campo]; return v === '' || v === undefined ? null : v; };
-    const propio = c => c.usuario === estado.usuario && (estado.inciertos.get(deFila(c) + '|' + c.campo) || new Set()).has(c.enHoja);
-    const lista = ((res && res.conflictos) || []).filter(c => queda(c) !== c.enHoja && !propio(c));
-    if (!lista.length) return;
-    const modoAntes = c => { const m = lista.find(x => x.campo === 'modo' && deFila(x) === deFila(c)); return m ? m.enHoja : guardada(c).modo; };
-    const filas = lista.map(c => [nombreClave(c.nivel, c.clave), CAMPO[c.campo] || c.campo, fmtCampo(c.campo, c.enHoja, modoAntes(c)),
-      c.usuario === estado.usuario ? 'vos, en otra ventana' : c.usuario || 'no se sabe', fmtCampo(c.campo, queda(c), guardada(c).modo)]);
-    estado.aviso = Object.assign({}, estado.aviso, { conflictos: filas });
+   *  avisar: pasa también al repetir un guardado que ya había entrado. Modo y valor van en un solo renglón, con su unidad. */
+  function avisarConflictos(res, enviados) {
+    const nulo = v => (v === '' || v === undefined ? null : v);
+    const quien = c => (c.usuario === estado.usuario ? 'vos, en otra ventana' : c.usuario || 'otra persona');        // de lo que se borró no queda quién fue
+    const filas = [];
+    porFila((res && res.conflictos) || []).forEach(cs => {
+      const k = deFila(cs[0]), queda = estado.guardada.get(k) || {}, donde = nombreClave(cs[0].nivel, cs[0].clave);     // lo guardado, no lo que se siguió cargando
+      const propio = (c, campo, v) => (!c.usuario || c.usuario === estado.usuario) && (estado.inciertos.get(k + '|' + campo) || new Set()).has(nulo(v));
+      const delPar = cs.filter(c => c.campo === 'modo' || c.campo === 'valor');
+      if (delPar.length) {
+        // lo que no vino como conflicto estaba como se veía
+        const primero = enviados.find(c => deFila(c) === k && c.visto);
+        const habia = Object.assign({}, primero ? primero.visto : OV.parDe(queda));
+        delPar.forEach(c => { habia[c.campo] = c.enHoja; });
+        const quedo = OV.parDe(queda), cambioUnidad = habia.valor !== null && quedo.valor !== null && (habia.modo === 'kg') !== (quedo.modo === 'kg');
+        const eraMio = ['modo', 'valor'].every(x => propio(delPar[0], x, habia[x]));
+        if (textoPar(habia) !== textoPar(quedo) && !eraMio) {
+          filas.push([donde, 'Valor' + (cambioUnidad ? (habia.modo === 'kg' ? ': pasó de kilos a %' : ': pasó de % a kilos') : ''), textoPar(habia), quien(delPar[0]), textoPar(quedo)]);
+        }
+      }
+      cs.filter(c => !delPar.includes(c) && nulo(queda[c.campo]) !== c.enHoja && !propio(c, c.campo, c.enHoja)).forEach(c =>
+        filas.push([donde, CAMPO[c.campo] || c.campo, fmtCampo(c.campo, c.enHoja), quien(c), fmtCampo(c.campo, nulo(queda[c.campo]))]));
+    });
+    if (filas.length) estado.aviso = Object.assign({}, estado.aviso, { conflictos: filas });
   }
   function tablaDe(titulos, filas) {
     return el('table', {}, [el('thead', {}, [el('tr', {}, titulos.map(t => el('th', { text: t })))]),
@@ -1356,18 +1389,21 @@
     if (a && a.conflictos) cajas.push(el('div', { class: 'aviso', role: 'alert' }, [
       el('b', { text: 'Otra persona había cambiado lo mismo mientras tenías la página abierta' }),
       el('p', { text: 'Quedó lo último que se guardó, que es lo tuyo. Si no corresponde, corregilo y volvé a guardar.' }),
-      tablaDe(['Dónde', 'Dato', 'Había guardado', 'Lo guardó', 'Quedó'], a.conflictos)]));
+      tablaDe(['Dónde', 'Dato', 'Tenía', 'Lo guardó', 'Quedó'], a.conflictos)]));
     if (cajas.length) cajas[cajas.length - 1].appendChild(el('button', { class: 'btn', type: 'button', text: 'Cerrar aviso', onclick: cerrar }));
     if (estado.apartados.length) {
       const n = estado.apartados.length, rubros = estado.apartados.every(x => x.nivel === 'rubro');
-      const modo = x => { const c = x.cambios.filter(y => y.campo === 'modo').pop(); return c ? c.nuevo : OV.getCarga(estado.modelo, x.nivel, x.clave).modo; };
+      const escrito = x => {
+        const par = x.cambios.filter(c => c.queda).pop();
+        return x.cambios.filter(c => !c.queda).map(c => CAMPO[c.campo] + ': ' + fmtCampo(c.campo, c.nuevo)).concat(par ? 'Valor: ' + textoPar(par.queda) + (par.queda.valor === null && par.queda.modo === 'kg' ? ' (kg)' : '') : []).join(' · ');
+      };
       const buscar = k => estado.apartados.find(x => deFila(x) === k);
       cajas.push(el('div', { class: 'aviso', role: 'alert' }, [
         el('b', { text: (n === 1 ? 'No se pudo guardar 1 ' : 'No se pudieron guardar ' + n + ' ') + (rubros ? 'rubro' : 'fila') + (n === 1 ? '' : 's') }),
         ...[...new Set(estado.apartados.map(x => x.motivo))].map(x => el('p', { text: 'Motivo: ' + x })),
         el('p', { text: 'Lo que escribiste sigue acá.' + (estado.cambios.length ? ' El resto se guarda con el botón Guardar.' : '') }),
         tablaDe(['Dónde', 'Lo que escribiste', ''], estado.apartados.map(x => { const k = deFila(x); return [x.donde,
-          x.cambios.map(c => CAMPO[c.campo] + ': ' + fmtCampo(c.campo, c.nuevo, modo(x))).join(' · '),
+          escrito(x),
           el('span', { class: 'botones' }, [
             el('button', { class: 'btn', type: 'button', text: 'Volver a intentar', 'data-foco': 'reintentar|' + k, onclick: () => reintentar(buscar(k)) }),
             el('button', { class: 'btn', type: 'button', text: 'Descartar', 'data-foco': 'descartar|' + k, onclick: () => descartar(buscar(k)) }),
@@ -1461,7 +1497,7 @@
       const kg = numero('#n-kg', 'los kilos'), mn = numero('#n-mn', 'el margen');
       if (!linea || !sublinea || !rubro) throw new Error('La línea, la sublínea y el rubro son obligatorios');
       if (OV.rubroEnBases(estado.modelo, L ? L.clave : linea, sublinea, rubro)) throw new Error(rubro + ' ya está en las bases: no hace falta agregarlo, cargá su objetivo en su fila.');
-      if (duda) await cargarEstado();
+      if (duda) { await cargarEstado(); renderParcial(); }
       const previo = buscarNuevo(L ? L.clave : linea, sublinea, rubro);
       const yaEntro = duda && previo && OV.getCarga(estado.modelo, 'rubro', previo.clave).valor === kg;
       if (previo && !yaEntro) throw new Error(rubro + ' ya está agregado: cargá sus kilos en su fila.');
@@ -1625,7 +1661,7 @@
       }
       if (!await releer('Se importó', logs, m.carga)) estado.modelo = m;
       nuevosOut.forEach(x => { const n = buscarNuevo(x.linea, x.sublinea, x.rubro); if (n) mostrarRubro(n); });
-      avisarConflictos(res); renderParcial();
+      avisarConflictos(res, logs); renderParcial();
       toast('Importado: ' + logs.length + ' cambio(s)' + (res.nuevosOmitidos ? '. ' + res.nuevosOmitidos + ' rubro(s) ya los había agregado otra persona: se tomaron los kilos del Excel' : ''));
       return cerrar;
     }

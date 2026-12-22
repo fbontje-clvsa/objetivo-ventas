@@ -373,6 +373,164 @@ test('otra persona cambió lo que se corrigió durante el guardado: se avisa', a
   assert.match(p.texto('#avisos'), /PRODUCTO VERDE 03.*12 %.*caro@example\.com.*15 %/);
 });
 
+// Dos personas en la misma fila. Lo que se carga vale en la unidad que se estaba viendo: nunca pasa un % a kilos ni al
+// revés, y si había otra cosa guardada se dice cuál era.
+const AZUL07 = 'BETA|BETA UNO|PRODUCTO AZUL 07'; // 12 % propio; su línea, 5 %
+const CRUCES = [
+  { caso: 'de kilos a %', clave: R01, caro: [['modo', '%'], ['valor', '5']], yo: '4.100', queda: { base: '', modo: 'kg', valor: 4100 }, kg: '4.100', aviso: /AZUL 01Valor: pasó de % a kilos5 %caro@example\.com4\.100 kg/ },
+  { caso: 'de % a kilos', clave: R02, caro: [['modo', 'kg'], ['valor', '1.500']], yo: '15', queda: { base: '', modo: '', valor: 0.15 }, kg: '4.316', aviso: /ROJO 02Valor: pasó de kilos a %1\.500 kgcaro@example\.com15 %/ },
+  { caso: 'el mismo número en la otra unidad', clave: R02, caro: [['modo', 'kg'], ['valor', '15']], yo: '15', queda: { base: '', modo: '', valor: 0.15 }, kg: '4.316', aviso: /pasó de kilos a %15 kgcaro@example\.com15 %/ },
+  { caso: 'otro %', clave: R02, caro: [['valor', '12']], yo: '15', queda: { base: '', modo: '', valor: 0.15 }, kg: '4.316', aviso: /ROJO 02Valor12 %caro@example\.com15 %/ },
+  { caso: 'otra base', clave: R02, caro: [['base', 'PM 2027']], yo: '15', queda: { base: 'PM 2026', modo: '', valor: 0.15 }, kg: '4.616', aviso: null },
+  { caso: 'lo borró la otra', clave: AZUL07, caro: [['valor', '']], yo: '15', queda: { base: '', modo: '', valor: 0.15 }, kg: '7.531', aviso: /AZUL 07Valorsin valorotra persona15 %/ },
+  { caso: 'lo borro yo', clave: AZUL07, caro: [['valor', '20']], yo: '', queda: { base: '', modo: '', valor: null }, kg: '6.876', aviso: /AZUL 07Valor20 %caro@example\.comsin valor/ },
+];
+const rechazo = (clave) => json(400, { error: 'No va.', codigo: 'pedido', claves: [{ nivel: 'rubro', clave }] });
+const CAMINOS = {
+  'confirmado durante un guardado': async ({ p, caro, clave, yo }) => {
+    p.poner('valor', 'rubro', R03, '7');
+    const soltar = demorar(p);
+    p.$('#btn-guardar').click();
+    p.poner('valor', 'rubro', clave, yo);
+    await caro();
+    soltar();
+    await p.quieto();
+  },
+  'a medio escribir': async ({ p, caro, clave, yo }) => {
+    p.poner('valor', 'rubro', R03, '7');
+    const soltar = demorar(p);
+    p.$('#btn-guardar').click();
+    teclear(p, clave, yo);
+    await caro();
+    soltar();
+    await p.quieto();
+    assert.equal(p.celda('valor', 'rubro', clave).value, yo);
+    p.d.activeElement.blur();
+  },
+  'apartado y vuelto a intentar': async ({ p, caro, clave, yo }) => {
+    p.poner('valor', 'rubro', clave, yo);
+    p.corte = async (metodo) => (metodo === 'guardar' ? rechazo(clave) : null);
+    await p.guardar();
+    await caro();
+    p.corte = null;
+    p.poner('valor', 'rubro', R03, '7');
+    await p.guardar(); // vuelve a leer con la fila apartada
+    p.apretar('Volver a intentar', '#avisos');
+  },
+  'pendiente de un guardado que falló': async ({ p, caro, clave, yo }) => {
+    p.poner('valor', 'rubro', clave, yo);
+    p.corte = async (metodo) => (metodo === 'guardar' ? fallaServidor() : null);
+    await p.guardar();
+    await caro();
+    p.corte = null;
+  },
+};
+for (const [camino, recorrerlo] of Object.entries(CAMINOS)) {
+  for (const { caso, clave, caro: deCaro, yo, queda, kg, aviso } of CRUCES) {
+    test(`cruce de dos personas, ${camino}: ${caso}`, async (t) => {
+      const sitio = await levantar(t);
+      const [p, otra] = [await abrir(sitio), await abrir(sitio, 'caro@example.com')];
+      await Promise.all([p.listo(), otra.listo()]);
+      const caro = async () => { for (const [campo, v] of deCaro) otra.poner(campo, 'rubro', clave, v); await otra.guardar(); };
+      await recorrerlo({ p, caro, clave, yo });
+      // si el guardado falló no se volvió a leer: la base de la otra persona se ve recién al guardar
+      if (!(caso === 'otra base' && /falló/.test(camino))) assert.equal(p.kg(clave), kg, 'en pantalla antes de guardar');
+      await p.guardar();
+      const guardada = (pagina) => { const { base = '', modo = '', valor = null } = pagina.w.APP.estado.modelo.carga.get(`rubro\u0001${clave}`) || {}; return { base, modo, valor }; };
+      const lee = await abrir(sitio, 'gabi@example.com');
+      await lee.listo();
+      assert.deepEqual(guardada(lee), queda, 'lo guardado');
+      assert.deepEqual([lee.kg(clave), p.kg(clave)], [kg, kg]);
+      assert.equal(p.w.OV_PENDIENTES(), 0);
+      if (aviso) assert.match(p.texto('#avisos'), aviso); else assert.equal(p.texto('#avisos'), '');
+    });
+  }
+}
+
+test('si otra persona cambia la celda donde se está escribiendo, se dice en qué unidad se toma', async (t) => {
+  const sitio = await levantar(t);
+  const [p, caro] = [await abrir(sitio), await abrir(sitio, 'caro@example.com')];
+  await Promise.all([p.listo(), caro.listo()]);
+  p.poner('valor', 'rubro', R03, '7');
+  const soltar = demorar(p);
+  p.$('#btn-guardar').click();
+  teclear(p, R02, '15');
+  caro.poner('modo', 'rubro', R02, 'kg');
+  caro.poner('valor', 'rubro', R02, '1.500');
+  await caro.guardar();
+  soltar();
+  await p.quieto();
+  assert.match(p.texto('body'), /Otra persona cambió esta celda: ahora tiene 1\.500 kg\. Lo que estás escribiendo se toma como %/);
+  // Si se arrepiente y deja el texto como estaba, queda lo de la otra persona a la vista.
+  teclear(p, R02, '');
+  p.d.activeElement.blur();
+  assert.equal(p.celda('valor', 'rubro', R02).value, '1500');
+  assert.equal(p.w.OV_PENDIENTES(), 0);
+});
+
+test('guardado dudoso que entró, y después cargó otra persona: ese cambio sí se avisa', async (t) => {
+  const sitio = await levantar(t);
+  const [p, caro] = [await abrir(sitio), await abrir(sitio, 'caro@example.com')];
+  await p.listo();
+  p.poner('valor', 'rubro', R02, '9');
+  let n = 0;
+  p.corte = async (metodo, seguir) => { n += 1; if (n === 1) await seguir(); return new TypeError('Failed to fetch'); };
+  await p.guardar();
+  p.corte = null;
+  await caro.w.APP.init();
+  await caro.listo();
+  caro.poner('modo', 'rubro', R02, 'kg');
+  caro.poner('valor', 'rubro', R02, '1.500');
+  await caro.guardar();
+  await p.guardar();
+  assert.match(p.texto('#avisos'), /pasó de kilos a %1\.500 kgcaro@example\.com9 %/);
+  assert.equal(p.kg(R02), '4.091');
+});
+
+test('borrado dudoso que entró: al volver a cargar no choca con uno mismo', async (t) => {
+  const p = await abrir(await levantar(t));
+  await p.listo();
+  p.poner('valor', 'rubro', AZUL07, '');
+  let n = 0;
+  p.corte = async (metodo, seguir) => { n += 1; if (n === 1) await seguir(); return new TypeError('Failed to fetch'); };
+  await p.guardar();
+  p.corte = null;
+  p.poner('valor', 'rubro', AZUL07, '15');
+  await p.guardar();
+  assert.equal(p.texto('#avisos'), '');
+  assert.equal(p.kg(AZUL07), '7.531');
+});
+
+test('importar sobre una fila que otra persona pasó a kilos: queda el % del Excel y se avisa', async (t) => {
+  const sitio = await levantar(t);
+  const [p, caro] = [await abrir(sitio), await abrir(sitio, 'caro@example.com')];
+  await Promise.all([p.listo(), caro.listo()]);
+  const cambiado = editar(await bajarExcel(p), (wb, fila) => fila(R02)('valor', 0.25));
+  caro.poner('modo', 'rubro', R02, 'kg');
+  caro.poner('valor', 'rubro', R02, '1.500');
+  await caro.guardar();
+  await previaDe(p, cambiado);
+  p.apretar('Aplicar e importar', '.modal');
+  await p.quieto();
+  assert.equal(p.kg(R02), '4.691');
+  assert.match(p.texto('#avisos'), /pasó de kilos a %1\.500 kgcaro@example\.com25 %/);
+});
+
+test('cambiar de ventana no confirma lo que está a medio escribir', async (t) => {
+  const p = await abrir(await levantar(t));
+  await p.listo();
+  teclear(p, R02, '1.5');
+  const c = p.celda('valor', 'rubro', R02);
+  // la ventana pierde el foco: la celda sigue siendo la activa, y Chromium igual manda los dos eventos
+  c.dispatchEvent(new p.w.Event('change', { bubbles: true }));
+  c.dispatchEvent(new p.w.FocusEvent('blur'));
+  assert.equal(p.celda('valor', 'rubro', R02), c);
+  assert.equal(p.w.APP.estado.cambios.length, 0);
+  c.value = '1.500';
+  c.blur();
+  assert.equal(p.w.APP.estado.cambios.length, 1);
+});
+
 test('cambiaron las bases durante el guardado: lo que ya no tiene fila queda a la vista', async (t) => {
   const sitio = await levantar(t);
   const p = await abrir(sitio);

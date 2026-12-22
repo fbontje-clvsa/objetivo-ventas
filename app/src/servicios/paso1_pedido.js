@@ -54,7 +54,15 @@ function cambio(c, conNuevos) {
   const { campo, anterior } = c;
   const sirve = vacio(anterior) || (NUMERICOS.includes(campo) ? Number.isFinite(anterior) : typeof anterior === 'string');
   if (campo !== 'nuevo' && !sirve) mal('El pedido no sirve: el valor anterior de un cambio está mal armado.');
-  return { ...donde, campo, anterior: vacio(anterior) || campo === 'nuevo' ? null : anterior };
+  const limpio = { ...donde, campo, anterior: vacio(anterior) || campo === 'nuevo' ? null : anterior };
+  if (!['modo', 'valor'].includes(campo) || (c.visto === undefined && c.queda === undefined)) return limpio;
+  return { ...limpio, visto: par(c.visto), queda: par(c.queda) };
+}
+
+// Modo y valor juntos: lo que veía quien cargó y lo que dejó.
+function par(p) {
+  if (!esObjeto(p)) mal('El pedido no sirve: a un cambio le falta el modo o el valor.');
+  return { modo: unoDe(p.modo, OV.MODOS, 'el modo'), valor: numero(p.valor, 'el valor de un cambio') };
 }
 
 function filaDeCarga(f, { nivel, clave }) {
@@ -111,6 +119,12 @@ function leerPedido(pedido, { nuevos: conNuevos = false } = {}) {
   for (const n of nuevos) {
     const fila = carga.get(llave({ nivel: 'rubro', clave: n.clave }));
     if (!fila || fila.modo !== 'kg' || fila.valor === null) mal(`Faltan los kilos del rubro nuevo ${n.rubro}.`);
+  }
+  // La fila que se guarda tiene que ser la del último cambio: si no, un % podría quedar como kilos.
+  const ultimo = new Map(cambios.filter((c) => c.queda).map((c) => [llave(c), c.queda]));
+  for (const [k, { modo, valor }] of ultimo) {
+    const fila = carga.get(k) || { modo: '', valor: null };
+    if (fila.modo !== modo || fila.valor !== valor) mal('El pedido no sirve: el modo o el valor de una fila no es el de su último cambio.');
   }
   return { cambios, carga: [...carga.values()], nuevos, filas: cruda.length };
 }

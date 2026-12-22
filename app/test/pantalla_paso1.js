@@ -117,7 +117,11 @@ async function abrir(sitio, quien = 'fede@example.com', { antes } = {}) {
     if (!c) throw new Error(`No está la celda ${campo} de ${clave}`);
     c.focus();
     c.value = valor;
-    c.dispatchEvent(new w.Event('change', { bubbles: true }));
+    const cambio = () => c.dispatchEvent(new w.Event('change', { bubbles: true }));
+    if (c.tagName !== 'INPUT') { cambio(); return; }
+    // Como en el navegador: al salir de la celda, primero change y después blur, con el foco ya en otro lado.
+    c.addEventListener('blur', cambio, { capture: true, once: true });
+    c.blur();
   };
   p.escribir = (sel, valor) => { p.$(sel).value = valor; p.$(sel).dispatchEvent(new w.Event('input', { bubbles: true })); };
   p.tecla = (e, key, o) => e.dispatchEvent(new w.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...o }));

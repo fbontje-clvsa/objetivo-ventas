@@ -426,6 +426,8 @@
   }
 
   // ---------- cambios ----------
+  /** Aplica un cambio y devuelve su registro. `modo` y `valor` son un solo dato en dos campos: el registro de cualquiera
+   *  de los dos lleva el par que se veía (`visto`) y el que queda (`queda`), y así viajan, se reponen y se comparan. */
   function aplicarCambio(modelo, cambio) {
     const nivel = str(cambio.nivel), clave = str(cambio.clave), campo = str(cambio.campo);
     if (!NIVELES.includes(nivel)) throw new Error('nivel inválido: ' + nivel);
@@ -449,10 +451,25 @@
     nueva[campo] = vacio(nuevo) ? (campo === 'valor' || campo === 'mnManual' ? null : '') : nuevo;
     const cargaMap = new Map(modelo.carga);
     if (cargaTieneAlgo(nueva)) cargaMap.set(k, nueva); else cargaMap.delete(k);
-    return {
-      modelo: Object.assign({}, modelo, { carga: cargaMap }),
-      log: { nivel, clave, campo, anterior: vacio(anterior) ? null : anterior, nuevo: vacio(nueva[campo]) ? null : nueva[campo] },
-    };
+    const log = { nivel, clave, campo, anterior: vacio(anterior) ? null : anterior, nuevo: vacio(nueva[campo]) ? null : nueva[campo] };
+    if (PAREJA[campo]) { log.visto = parDe(actual); log.queda = parDe(nueva); }
+    return { modelo: Object.assign({}, modelo, { carga: cargaMap }), log };
+  }
+  const PAREJA = { modo: 'valor', valor: 'modo' };
+  function parDe(c) { return { modo: str(c && c.modo), valor: vacio(c && c.valor) ? null : c.valor }; }
+  /** Sin modo y con modo % es lo mismo. */
+  function mismoPar(a, b) { return (a.modo === 'kg') === (b.modo === 'kg') && a.valor === b.valor; }
+  /** Pone cambios ya hechos sobre un modelo recién leído, que puede traer lo que guardó otra persona. Es la única forma
+   *  de reponer: modo y valor van siempre juntos, para que un número nunca cambie de unidad. Falla si algo ya no se puede cargar. */
+  function reponerCambios(modelo, cambios) {
+    return cambios.reduce((m, c) => (c.queda ? ['modo', 'valor'] : [c.campo]).reduce((x, campo) =>
+      aplicarCambio(x, { nivel: c.nivel, clave: c.clave, campo, valor: c.queda ? c.queda[campo] : c.nuevo }).modelo, m), modelo);
+  }
+  /** El modelo como lo veía quien está cargando esa fila: `visto` son los campos de su celda. */
+  function conVisto(modelo, nivel, clave, visto) {
+    const k = claveCarga(nivel, clave), carga = new Map(modelo.carga);
+    carga.set(k, Object.assign(cargaVacia(), carga.get(k), visto));
+    return Object.assign({}, modelo, { carga });
   }
 
   function filasCarga(modelo) {
@@ -474,34 +491,41 @@
    *  `modo` y `valor` van juntos: si se tocó uno se toman los dos (0,05 con un modo kg ajeno serían 0,05 kilos).
    *  `base` y `mnManual` son independientes; `nuevo` (un alta) toma la fila entera.
    *  Conflicto = lo guardado no es lo que veía quien guarda: gana el último, pero se informa. Lo que veía es el
-   *  "anterior" del primer cambio del campo; si de modo y valor tocó uno solo, el otro es el de su propia fila,
-   *  que justamente por no haberlo tocado sigue como cuando abrió la página. */
+   *  "anterior" del primer cambio del campo; de modo y valor, el par `visto` del primer cambio de cualquiera de los dos.
+   *  Si un cambio no trae `visto` y tocó uno solo, el otro es el de su propia fila. */
   const FILA_CARGA = { base: 'base', modo: 'modo', valor: 'valor', mnManual: 'mn_manual' };
-  const PAREJA = { modo: 'valor', valor: 'modo' };
   function fusionarCarga(previas, cambios, cliente) {
     const mapa = new Map();
     (previas || []).forEach(p => mapa.set(claveCarga(str(p.nivel), str(p.clave)), Object.assign({}, p)));
     const delCliente = new Map();
     (cliente || []).forEach(c => delCliente.set(claveCarga(str(c.nivel), str(c.clave)), c));
-    const tocadas = [], conflictos = [], camposDe = new Map();
+    const tocadas = [], conflictos = [], camposDe = new Map(), conVistos = new Set();
     const norm = v => (vacio(v) ? null : v);
     const leer = (fila, campo) => norm(!fila ? null : campo === 'valor' || campo === 'mnManual' ? parseNum(fila[FILA_CARGA[campo]]) : str(fila[FILA_CARGA[campo]]));
     const comparar = (k, nivel, clave, campo, esperado) => {
       const prev = mapa.get(k), enHoja = leer(prev, campo);
-      if (enHoja !== esperado) conflictos.push({ nivel, clave, campo, enHoja, esperado, usuario: prev ? str(prev.usuario) : '' });
+      const igual = conVistos.has(k) && campo === 'modo' ? (enHoja === 'kg') === (esperado === 'kg') : enHoja === esperado;
+      if (!igual) conflictos.push({ nivel, clave, campo, enHoja, esperado, usuario: prev ? str(prev.usuario) : '' });
     };
     (cambios || []).forEach(c => {
       const k = claveCarga(str(c.nivel), str(c.clave));
       if (!camposDe.has(k)) { camposDe.set(k, new Set()); tocadas.push(k); }
       const campo = str(c.campo), campos = camposDe.get(k);
       if (campos.has(campo)) return;
+      const primeroDelPar = !!PAREJA[campo] && !campos.has(PAREJA[campo]);
       campos.add(campo);
+      if (primeroDelPar && c.visto) {
+        conVistos.add(k);
+        [campo, PAREJA[campo]].forEach(x => comparar(k, str(c.nivel), str(c.clave), x, norm(c.visto[x])));
+        return;
+      }
+      if (PAREJA[campo] && conVistos.has(k)) return;
       if (campo !== 'nuevo') comparar(k, str(c.nivel), str(c.clave), campo, norm(c.anterior));
     });
     tocadas.forEach(k => {
       const fila = delCliente.get(k), prev = mapa.get(k), campos = camposDe.get(k), i = k.indexOf('\u0001');
       const nivel = k.slice(0, i), clave = k.slice(i + 1), entera = campos.has('nuevo');
-      if (!entera) {
+      if (!entera && !conVistos.has(k)) {
         const solo = Object.keys(PAREJA).filter(c => campos.has(c));
         if (solo.length === 1) comparar(k, nivel, clave, PAREJA[solo[0]], leer(fila, PAREJA[solo[0]]));
       }
@@ -884,7 +908,7 @@
   return {
     BASES, MODOS, NIVELES, CLAVE_GENERAL, CLAVE_TOTAL, COLS_EXCEL: COLS, COL: C,
     parseNum, parseEntrada, fmtKg, fmtPct, fmtNum, armarModelo, calcular, aplicarCambio, filasCarga, agregarNuevo, diffImportacion,
-    textoBase, textosBases, baseDeTexto, rubroEnBases, hojaExcel, hojaEspejo, filasAdmCom, filasResultado, fusionarCarga, claveNuevo, getCarga, claveCarga,
+    textoBase, textosBases, baseDeTexto, rubroEnBases, hojaExcel, hojaEspejo, filasAdmCom, filasResultado, fusionarCarga, reponerCambios, conVisto, parDe, mismoPar, claveNuevo, getCarga, claveCarga,
     METRICAS, ANIOS_SERIE, COLS_DATOS, valorMetrica, serieAnual, comparativo, clavesLanzar, COLS_ANTERIOR, EFECTOS,
   };
 }));

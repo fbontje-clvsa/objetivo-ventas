@@ -990,3 +990,28 @@ test('una clave guardada con la tilde suelta es la misma, y al borrarla no vuelv
   await paso1.guardar(ctx(), pedidoDe(estado, [['rubro', clave, 'valor', null]]));
   assert.deepEqual(cargado(await paso1.getEstado(ctx())), {});
 });
+
+test('modo y valor viajan en par: se compara con lo que se veía, y el registro dice las dos cosas', async () => {
+  const { paso1, almacen } = await preparar();
+  const cruce = async (quien, de, a) => paso1.guardar(ctx(quien), {
+    cambios: [{ nivel: 'rubro', clave: A, campo: 'valor', anterior: de.valor, nuevo: a.valor, visto: de, queda: a }],
+    carga: [{ nivel: 'rubro', clave: A, base: '', modo: a.modo, valor: a.valor, mn_manual: '' }],
+  });
+  const nada = { modo: '', valor: null };
+  await cruce('ana', nada, { modo: 'kg', valor: 1500 });
+  const r = await cruce('beto', nada, { modo: '', valor: 0.15 });
+  assert.deepEqual(r.conflictos.map((c) => [c.campo, c.enHoja, c.esperado, c.usuario]), [['valor', 1500, null, 'ana@example.com'], ['modo', 'kg', null, 'ana@example.com']]);
+  const [guardada] = (await paso1.getEstado(ctx())).carga.filter((c) => c.clave === A);
+  assert.deepEqual([guardada.modo, guardada.valor], ['', 0.15]);
+  const registro = JSON.stringify(await almacen.leer('guardados', { ciclo: ctx().ciclo, usuario: 'beto@example.com' }));
+  assert.match(registro, /"campo":"modo","anterior":"kg","nuevo":null/);
+  assert.match(registro, /"campo":"valor","anterior":1500,"nuevo":0\.15/);
+
+  const mala = (cambio, fila) => paso1.guardar(ctx(), {
+    cambios: [{ nivel: 'rubro', clave: A, campo: 'valor', anterior: null, visto: nada, queda: { modo: '', valor: 0.2 }, ...cambio }],
+    carga: [{ nivel: 'rubro', clave: A, base: '', modo: '', valor: 0.2, mn_manual: '', ...fila }],
+  });
+  await rechaza(mala({}, { modo: 'kg' }), /último cambio/);
+  await rechaza(mala({ queda: undefined }), /falta el modo o el valor/);
+  await rechaza(mala({ visto: { modo: 'kilos', valor: 1 } }), /modo/);
+});

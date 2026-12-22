@@ -203,3 +203,18 @@ test('un rubro nuevo que ya estaba agregado se informa como tal', () => {
   assert.match(d.noAplicadas[0].motivo, /Ya está agregado.*su fila/);
   assert.equal(d.noAplicadas[0].valor, 80);
 });
+
+test('un cambio de modo o valor lleva el par que se vio y el que queda; al reponerlo van juntos', () => {
+  const m = modelo(2028, { carga: [fila('rubro', A, { modo: 'kg', valor: 4000 })] });
+  const { modelo: mio, log } = OV.aplicarCambio(m, { nivel: 'rubro', clave: A, campo: 'valor', valor: 4100 });
+  assert.deepEqual([log.visto, log.queda], [{ modo: 'kg', valor: 4000 }, { modo: 'kg', valor: 4100 }]);
+  assert.equal('visto' in OV.aplicarCambio(m, { nivel: 'rubro', clave: A, campo: 'base', valor: 'PM 2026' }).log, false);
+  const deOtro = modelo(2028, { carga: [fila('rubro', A, { base: 'PM 2026', valor: 0.05 })] });
+  const r = OV.getCarga(OV.reponerCambios(deOtro, [log]), 'rubro', A);
+  assert.deepEqual([r.base, r.modo, r.valor], ['PM 2026', 'kg', 4100]);
+  const f = OV.fusionarCarga([fila('rubro', A, { valor: 0.05, usuario: 'caro@example.com' })], [log], OV.filasCarga(mio));
+  assert.deepEqual(f.conflictos.map((c) => [c.campo, c.enHoja, c.esperado]), [['valor', 0.05, 4000], ['modo', null, 'kg']]);
+  // Sin modo y con modo % son lo mismo.
+  const pct = OV.aplicarCambio(modelo(2028, { carga: [fila('rubro', A, { valor: 0.05 })] }), { nivel: 'rubro', clave: A, campo: 'valor', valor: 0.06 });
+  assert.deepEqual(OV.fusionarCarga([fila('rubro', A, { modo: '%', valor: 0.05 })], [pct.log], OV.filasCarga(pct.modelo)).conflictos, []);
+});
