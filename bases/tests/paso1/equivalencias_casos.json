@@ -1,0 +1,18 @@
+[
+  {"que": "el rubro manda sobre el prefijo, y el prefijo es por nivel, no por letras",
+   "reglas": [["rubro", "A|B|UNO", "C|D|DOS"], ["prefijo", "A|B", "A|X"]],
+   "claves": {"A|B|UNO": "C|D|DOS", "A|B|TRES": "A|X|TRES", "A|BB|TRES": "A|BB|TRES", "A|B": "A|X", "A": "A"}},
+  {"que": "el prefijo más largo gana, y la línea se muda con todo",
+   "reglas": [["prefijo", "A", "Q"], ["prefijo", "A|B", "A2|B  DOBLE"]],
+   "claves": {"A|B|R": "A2|B  DOBLE|R", "A|C|R": "Q|C|R", "A|B": "A2|B  DOBLE", "A|C": "Q|C", "A": "Q"}},
+  {"que": "se siguen las cadenas, entre rubros y prefijos",
+   "reglas": [["rubro", "A|B|UNO", "A|B|DOS"], ["rubro", "A|B|DOS", "A|B|TRES"], ["prefijo", "A|B", "A|C"], ["prefijo", "A|C", "Z|Y"]],
+   "claves": {"A|B|UNO": "Z|Y|TRES", "A|B|DOS": "Z|Y|TRES", "A|B": "Z|Y", "A|C|OTRO": "Z|Y|OTRO", "Z|Y|TRES": "Z|Y|TRES"}},
+  {"que": "un renombre y después la unión por nombre",
+   "reglas": [["prefijo", "VIEJA|S", "ACTUAL|S"], ["rubro", "ACTUAL|S|CAFE. X", "ACTUAL|T|CAFÉ X"]],
+   "claves": {"VIEJA|S|CAFE. X": "ACTUAL|T|CAFÉ X", "ACTUAL|S|CAFE. X": "ACTUAL|T|CAFÉ X", "VIEJA|S|OTRO": "ACTUAL|S|OTRO", "ACTUAL|T|CAFÉ X": "ACTUAL|T|CAFÉ X"}},
+  {"que": "los espacios de las puntas no cuentan y el tipo va en cualquier letra",
+   "reglas": [[" Rubro ", " A | B | UNO ", "A|B| DOS"]],
+   "claves": {"A|B|UNO": "A|B|DOS"}},
+  {"que": "sin reglas no cambia nada", "reglas": [], "claves": {"A|B|UNO": "A|B|UNO", "A": "A"}}
+]

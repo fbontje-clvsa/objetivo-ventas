@@ -1,3 +1,6 @@
+import json
+from pathlib import Path
+
 import pandas as pd
 import pytest
 
@@ -8,6 +11,10 @@ from datos_paso1 import ventas
 
 L = "LINEA UNO"
 VIEJO, NUEVO = (L, "COMUNES", "CAFE INV. PRUEBA"), (L, "NUEVOS", "CAFÉ INV PRUEBA")
+
+
+# Los mismos casos los corre app/test/equivalencias.test.js: las dos traducciones tienen que coincidir.
+CASOS = json.loads((Path(__file__).parent / "equivalencias_casos.json").read_text(encoding="utf-8"))
 
 
 def ref(*filas):
@@ -88,3 +95,9 @@ def test_dos_destinos_para_el_mismo_rubro():
 def test_sin_referencia_no_cambia_nada():
     for vacia in (None, pd.DataFrame(), ref()):
         assert Equivalencias.leer(vacia).destino(("A", "B", "1")) == ("A", "B", "1")
+
+
+@pytest.mark.parametrize("caso", CASOS, ids=[c["que"] for c in CASOS])
+def test_casos_compartidos_con_la_app(caso):
+    e = Equivalencias.leer(ref(*caso["reglas"]))
+    assert {c: "|".join(e.destino(tuple(c.split("|")))) for c in caso["claves"]} == caso["claves"]

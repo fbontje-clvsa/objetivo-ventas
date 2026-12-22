@@ -7,7 +7,8 @@ import pytest
 
 from ovbases.ciclo import Ciclo
 from ovbases.paso1.armar import PARTES, armar_paso1, partes_paso1
-from ovbases.paso1.config import COLS_ANUAL, COLS_AVISOS, COLS_DATOS, COLS_LISTAS, COLS_MARGEN, COLS_ME, COLS_SERIE
+from ovbases.paso1.config import COLS_ANUAL, COLS_AVISOS, COLS_DATOS, COLS_EQUIVALENCIAS, COLS_LISTAS, COLS_MARGEN, COLS_ME, COLS_SERIE
+from ovbases.paso1.equivalencias import Equivalencias
 from ovbases.referencias import ErrorReferencia
 
 from datos_paso1 import margenes, meses, metas, ventas
@@ -50,7 +51,7 @@ def test_columnas(ext_min, ciclo):
     t = armar_paso1(ext_min, {}, ciclo, incluir_mes_abierto=True)
     assert {n: list(d.columns) for n, d in t.items()} == {
         "datos": COLS_DATOS, "serie": COLS_SERIE, "margen": COLS_MARGEN, "anual": COLS_ANUAL, "listas": COLS_LISTAS,
-        "me": COLS_ME, "avisos": COLS_AVISOS}
+        "me": COLS_ME, "avisos": COLS_AVISOS, "equivalencias": COLS_EQUIVALENCIAS}
     assert datos(t).loc["TES|TES COMUNES|A", "est_2026"] == 21150
 
 
@@ -533,7 +534,7 @@ def test_partes(ext_min, ciclo):
     ext_min["ventas"]["linea"] = "TÉS"
     t = armar_paso1(ext_min, {}, ciclo, generado="x")
     p = partes_paso1(t)
-    assert tuple(p) == PARTES == ("datos", "serie", "margen", "anual", "listas", "me", "avisos")
+    assert tuple(p) == PARTES == ("datos", "serie", "margen", "anual", "listas", "me", "avisos", "equivalencias")
 
     def no(x):
         raise AssertionError(x)
@@ -565,3 +566,32 @@ def test_falta_una_columna(ext_min, ciclo):
     ext_min["metas"] = ext_min["metas"].drop(columns="canal")
     with pytest.raises(ValueError, match="metas.*canal"):
         armar_paso1(ext_min, {}, ciclo)
+
+
+def test_la_parte_equivalencias_dice_todo_lo_que_se_unio():
+    """Con esas reglas la app muda la carga: tienen que llevar cada clave adonde fue su venta."""
+    vieja, mudada = ("LINEA V", "SUB V", "RUBRO X."), ("LINEA A", "SUB V", "RUBRO X.")
+    actual = ("LINEA A", "SUB N", "RUBRO X")
+    solo_externo = ("LINEA A", "SUB E", "RUBRO-X")
+    solo_margen = ("LINEA A", "SUB M", "RUBRO  X")
+    e = ext([("202605", vieja, "10", 40, 0), ("202705", actual, "10", 60, 0), ("202705", UNO, "10", 9, 0), ("202705", solo_externo, "50", 5, 0)],
+            [("202711", vieja, "10", 7)], [("202710", solo_margen, 50, 10)])
+    reglas = equiv(("rubro", "LINEA Z|S|R", "LINEA Z|S|R2"), ("prefijo", " LINEA V ", "LINEA A"))
+    t = armar_paso1(e, {"equivalencias": reglas}, C28)
+    parte = t["equivalencias"]
+    assert parte.values.tolist() == [
+        ["prefijo", "LINEA V", "LINEA A"],
+        ["rubro", k(solo_externo), k(actual)], ["rubro", k(solo_margen), k(actual)], ["rubro", k(mudada), k(actual)],
+        ["rubro", "LINEA Z|S|R", "LINEA Z|S|R2"]]
+    final = Equivalencias.leer(parte)
+    assert {final.destino(c) for c in (vieja, mudada, solo_externo, solo_margen, actual)} == {actual}
+    assert final.destino(UNO) == UNO and k(vieja) not in set(t["datos"].clave)
+    # el orden de la referencia y de los datos no cambia la parte
+    otra = armar_paso1({n: d.iloc[::-1] for n, d in e.items()}, {"equivalencias": reglas.iloc[::-1]}, C28)
+    assert otra["equivalencias"].equals(parte)
+    assert json.loads(partes_paso1(t)["equivalencias"])[0] == {"tipo": "prefijo", "desde": "LINEA V", "hasta": "LINEA A"}
+
+
+def test_sin_uniones_la_parte_equivalencias_va_vacia():
+    t = armar_paso1(ext(), {}, C28)
+    assert t["equivalencias"].empty and partes_paso1(t)["equivalencias"] == "[]"

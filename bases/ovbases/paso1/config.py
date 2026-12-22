@@ -35,6 +35,7 @@ COLS_LISTAS = ["nombre", "valor"]
 COLS_ME = ["clave", "linea", "linea_larga", "sublinea", "rubro", "v2018", *COLS_HIST, "real_2026_ytd",
            "pm_2026_resto", "est_2026", "pm_2026", "v12m", "pm_2027_parcial", "ucos_kg",
            *(f"ucos_{c[1:]}" for c in COLS_HIST)]
+COLS_EQUIVALENCIAS = ["tipo", "desde", "hasta"]
 COLS_AVISOS = ["tipo", "clave", "detalle", "kg"]
 
 # Son identificadores: la carga los guarda y calculo.js los busca así. Lo que se lee en

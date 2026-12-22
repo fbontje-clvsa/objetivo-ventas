@@ -10,7 +10,7 @@ import unicodedata
 import pandas as pd
 
 from ..referencias import ErrorReferencia, filas_de, texto
-from .config import KEYS
+from .config import COLS_EQUIVALENCIAS, KEYS
 
 FORMATO = {"rubro": '"linea|sublinea|rubro"', "prefijo": '"linea" o "linea|sublinea", con el mismo largo en desde y hasta'}
 
@@ -38,6 +38,16 @@ class Equivalencias:
         for desde in reglas:
             e.destino(desde + ("*",) * (3 - len(desde)))    # un círculo se informa al leer, no al armar
         return e
+
+    def tabla(self, automaticas: dict[tuple, tuple]) -> pd.DataFrame:
+        """Todas las uniones, en el formato de la referencia y siempre en el mismo orden.
+
+        Las automáticas parten de claves a las que ya no les toca ninguna regla: sumarlas como
+        rubro no cambia cuál manda, y siguen la cadena después de las otras.
+        """
+        todas = {**automaticas, **self.reglas}
+        return pd.DataFrame(sorted(("rubro" if len(desde) == 3 else "prefijo", "|".join(desde), "|".join(hasta))
+                                   for desde, hasta in todas.items()), columns=COLS_EQUIVALENCIAS)
 
     def destino(self, clave: tuple) -> tuple:
         return self.seguir(clave)[1]

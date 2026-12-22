@@ -37,7 +37,7 @@ from .metricas import (anual_rubro, margen_rubro_mes, mes_proyectado, meses_marg
 from .perimetro import clave, excluido, excluir, mercado_externo, mercado_interno, nombre_linea
 from .pm_excel import leer_pm_excel, reemplazar_pm
 
-PARTES = ("datos", "serie", "margen", "anual", "listas", "me", "avisos")
+PARTES = ("datos", "serie", "margen", "anual", "listas", "me", "avisos", "equivalencias")
 COLUMNAS_EXT = {
     "ventas": ["periodo", *KEYS, "canal", "kilos", "kilos_proy", "ucos", "valor"],
     "metas": ["periodo", *KEYS, "canal", "kilos_pm"],
@@ -86,9 +86,13 @@ def armar_paso1(ext: dict[str, pd.DataFrame], refs: dict[str, pd.DataFrame], cic
                          pm[pm["periodo"] > ciclo.per_cierre])
         pm = reemplazar_pm(pm, excel["MI"], rubros, actuales, del_dic, ciclo, "MI", avisos)
 
+    uniones = dict(mapa)
+
     def ubicar(df, filas):
         """Lo que no es fila va al rubro que vende con el mismo nombre, si hay uno solo."""
-        return aplicar(df, {**emparejar(claves_de(df) - filas, actuales), **mapa}.get)
+        nuevas = {**emparejar(claves_de(df) - filas, actuales), **mapa}
+        uniones.update(nuevas)
+        return aplicar(df, nuevas.get)
 
     filas = claves_de(tabla_rubro(ventas, pm, margen, ciclo, abierto))        # el margen no suma filas
     margen = ubicar(margen, filas)
@@ -115,6 +119,7 @@ def armar_paso1(ext: dict[str, pd.DataFrame], refs: dict[str, pd.DataFrame], cic
         "listas": _listas(ext, ciclo, meses_margen(margen), incluir_mes_abierto, abierto, generado or ahora()),
         "me": me[COLS_ME].reset_index(drop=True),
         "avisos": avisos.tabla(),
+        "equivalencias": equiv.tabla(uniones),    # la app muda la carga con estas mismas reglas
     }
 
 
