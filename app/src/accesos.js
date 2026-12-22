@@ -111,4 +111,4 @@ function etapaPara(etapa, permiso) {
   return etapa === 'RV' && permiso === 'revisar' ? '1' : etapa;
 }
 
-module.exports = { contexto, exigir, etapaPara, vistaDe, ErrorAcceso, CLAVES_RESERVADAS };
+module.exports = { contexto, exigir, permisoPara, etapaPara, vistaDe, ErrorAcceso, AMBITOS, PERMISOS, CLAVES_RESERVADAS };

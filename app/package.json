@@ -7,10 +7,16 @@
     "node": ">=24"
   },
   "scripts": {
+    "start": "node src/inicio.js",
+    "local": "node dev/local.js",
     "test": "node --test \"test/*.test.js\""
   },
   "dependencies": {
     "@google-cloud/bigquery": "^9.7.2",
+    "express": "^5.3.0",
     "google-auth-library": "^11.4.1"
+  },
+  "devDependencies": {
+    "jsdom": "^31.3.0"
   }
 }

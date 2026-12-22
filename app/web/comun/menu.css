@@ -1,0 +1,36 @@
+/* Menú y avisos comunes. Todo con prefijo ov-: las páginas traen sus propios estilos. */
+body { margin: 0; }
+.ov-menu, .ov-aviso, .ov-enlace, .ov-sesion, .ov-saltar { font: 14px/1.4 'Segoe UI', system-ui, Arial, sans-serif; color: #1b2333; }
+.ov-menu { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; padding: 0 18px; background: #fff; border-bottom: 1px solid #d8e1f3; }
+.ov-marca { color: #123c8c; font-size: 16px; padding: 10px 0; white-space: nowrap; }
+.ov-menu nav { display: flex; gap: 2px; max-width: 100%; overflow-x: auto; }
+.ov-menu nav a { padding: 11px 12px 9px; border-bottom: 3px solid transparent; color: #4b5563; text-decoration: none; white-space: nowrap; }
+.ov-menu nav a:hover { background: #f4f7fd; color: #123c8c; }
+.ov-menu nav a[aria-current] { border-bottom-color: #123c8c; color: #123c8c; font-weight: 600; }
+.ov-suc { display: flex; align-items: center; gap: 8px; margin: 0; padding: 5px 0; }
+.ov-suc select { height: 32px; min-width: 130px; max-width: 220px; padding: 0 8px; border: 1px solid #b9c4da; border-radius: 4px; background: #fff; color: inherit; font: inherit; }
+.ov-suc button { height: 32px; padding: 0 12px; border: 1px solid #123c8c; border-radius: 4px; background: #123c8c; color: #fff; font: inherit; cursor: pointer; }
+.ov-suc button[hidden] { display: none; }
+.ov-quien { margin-left: auto; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #5b6472; font-size: 12.5px; padding: 5px 0; }
+.ov-menu a:focus-visible, .ov-suc select:focus-visible, .ov-suc button:focus-visible, .ov-sesion a:focus-visible, .ov-enlace a:focus-visible { outline: 2px solid #123c8c; outline-offset: -2px; }
+#ov-contenido:focus { outline: none; }
+.ov-saltar { position: absolute; left: 8px; top: -60px; z-index: 100; padding: 8px 12px; background: #fff; border: 1px solid #123c8c; }
+.ov-saltar:focus { top: 8px; }
+
+.ov-aviso { max-width: 560px; margin: 56px auto 0; padding: 0 20px; }
+.ov-aviso h1 { margin: 0 0 10px; font-size: 22px; font-weight: 600; color: #123c8c; }
+.ov-aviso p { margin: 0 0 8px; font-size: 15px; overflow-wrap: anywhere; }
+.ov-enlace { max-width: 560px; margin: 16px auto; padding: 0 20px; }
+.ov-enlace a, .ov-sesion a { color: #123c8c; font-weight: 600; }
+
+.ov-sesion { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 1000; box-sizing: border-box; width: min(560px, calc(100vw - 24px)); padding: 14px 18px; background: #fff4cc; border: 1px solid #e0b93a; border-radius: 6px; box-shadow: 0 6px 24px rgba(12, 44, 105, .2); }
+
+@media (max-width: 600px) {
+  .ov-menu { padding: 0 12px; gap: 0 12px; }
+  .ov-menu nav { order: 3; width: 100%; }
+  .ov-menu nav a { padding: 11px 10px 9px; }
+  .ov-suc { order: 4; width: 100%; padding: 8px 0; }
+  .ov-suc select { flex: 1; max-width: none; height: 40px; font-size: 16px; }
+  .ov-suc button { height: 40px; }
+  .ov-quien { max-width: 60%; }
+}
