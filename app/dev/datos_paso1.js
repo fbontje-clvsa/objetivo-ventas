@@ -11,6 +11,8 @@ const COLORES = ['AZUL', 'ROJO', 'VERDE'];
 const DISCONTINUADO = 'DELTA|DELTA DOS|PRODUCTO VERDE 24';
 const LANZAMIENTO = 'BETA|BETA DOS|PRODUCTO BLANCO 25';
 const RENOMBRADO = ['GAMA|GAMA UNO|PRODUCTO ROJO 14', 'GAMA|GAMA UNO|PRODUCTO NARANJA 14'];
+// Cambió de sublínea con el mismo nombre: las bases lo unen solas, sin que nadie lo cargue.
+const MUDADO = ['DELTA|DELTA UNO|PRODUCTO AZUL 19', 'DELTA|DELTA DOS|PRODUCTO AZUL 19'];
 const SOLO_EXTERNO = 'DELTA|DELTA UNO|PRODUCTO EXPORTADO 26';
 const MESES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
 
@@ -58,7 +60,7 @@ function cuentas(n, { ciclo, cierre, escala = 1, historia = true, venta = true, 
 }
 
 // Las partes de una versión de bases, como las deja bases/ovbases/paso1/armar.py.
-function partes(ciclo, { cierre, conLanzamiento = false, conRenombre = false, ajustePm = 1 }) {
+function partes(ciclo, { cierre, conLanzamiento = false, conCambios = false, ajustePm = 1 }) {
   const datos = [], anual = [], serie = [], margen = [], me = [];
   const agregar = (r, clave, nombre, opciones, estado) => {
     const { m, anios, serie: meses } = cuentas(r.n, { ciclo, cierre, ajustePm, ...opciones });
@@ -82,8 +84,11 @@ function partes(ciclo, { cierre, conLanzamiento = false, conRenombre = false, aj
     me.push({ clave, linea, linea_larga: larga, sublinea, rubro, ...m, ucos_kg: 0.6, ...ucos });
   };
 
-  for (const r of rubros()) {
-    const [clave, nombre] = conRenombre && r.clave === RENOMBRADO[0] ? [RENOMBRADO[1], RENOMBRADO[1].split('|')[2]] : [r.clave, r.rubro];
+  const uniones = conCambios ? [MUDADO, RENOMBRADO] : [];
+  for (const viejo of rubros()) {
+    const clave = uniones.find(([desde]) => desde === viejo.clave)?.[1] ?? viejo.clave;
+    const [, sublinea, nombre] = clave.split('|');
+    const r = { ...viejo, sublinea };
     if (r.clave === DISCONTINUADO) {
       const antes = cuentas(r.n, { ciclo, cierre }).m;
       const m = agregar(r, clave, nombre, { venta: false }, 'disc');
@@ -106,11 +111,11 @@ function partes(ciclo, { cierre, conLanzamiento = false, conRenombre = false, aj
     bases_texto: `${en} estimado|PM ${en}|Venta ${en - 1}`, per_cierre_texto: corto(`${en}${dos(cierre)}`),
     est_texto: `Real ene–${MESES[cierre - 1]} + PM ${MESES[cierre]}–dic`, pm12_texto: `${corto(mesMas(en, cierre + 1, 0))} – ${corto(mesMas(en, cierre + 1, 11))}`,
   };
-  return { datos, serie, margen, anual, me, listas: Object.entries(listas).map(([nombre, valor]) => ({ nombre, valor: String(valor) })), avisos: [] };
+  return { datos, serie, margen, anual, me, listas: Object.entries(listas).map(([nombre, valor]) => ({ nombre, valor: String(valor) })), avisos: [], equivalencias: uniones.map(([desde, hasta]) => ({ tipo: 'rubro', desde, hasta })) };
 }
 
 // Dos cierres: con el de septiembre se carga y se saca una foto; con el de octubre cambian la
-// venta y el PM, aparece un lanzamiento y un rubro cambia de nombre. Así el Comparativo tiene
+// venta y el PM, aparece un lanzamiento, un rubro cambia de nombre y otro de sublínea. Así el Comparativo tiene
 // algo de cada cosa.
 async function sembrarPaso1(almacen, ciclo) {
   const paso1 = crearPaso1({ almacen });
@@ -136,13 +141,13 @@ async function sembrarPaso1(almacen, ciclo) {
   const [r1, , , r4, , , r7] = rubros();
   await cargar('fede@example.com', [
     ['general', OV.CLAVE_GENERAL, 'valor', 0.03], ['linea', 'BETA', 'valor', 0.05], ['sublinea', 'GAMA|GAMA UNO', 'base', 'PM 2026'],
-    ['rubro', RENOMBRADO[0], 'valor', 0.08], ['rubro', r1.clave, 'modo', 'kg'], ['rubro', r1.clave, 'valor', 4000], ['rubro', r4.clave, 'mnManual', 500],
+    ['rubro', RENOMBRADO[0], 'valor', 0.08], ['rubro', MUDADO[0], 'valor', -0.04], ['rubro', r1.clave, 'modo', 'kg'], ['rubro', r1.clave, 'valor', 4000], ['rubro', r4.clave, 'mnManual', 500],
   ]);
   await paso1.fotoPaso1(ctx('caro@example.com'));
 
   await sembrar('prueba', {
     bases_versiones: [version(1, 'lista', 9), version(2, 'activa', 10)],
-    bases_paso1: filasDe(2, partes(ciclo, { cierre: 10, conLanzamiento: true, conRenombre: true, ajustePm: 1.04 })),
+    bases_paso1: filasDe(2, partes(ciclo, { cierre: 10, conLanzamiento: true, conCambios: true, ajustePm: 1.04 })),
     referencias: [{ nombre: 'equivalencias', version: 1, fila: 1, datos: { tipo: 'rubro', desde: RENOMBRADO[0], hasta: RENOMBRADO[1] } }],
   });
   await cargar('caro@example.com', [['rubro', r7.clave, 'valor', 0.12]]);

@@ -17,7 +17,8 @@ test('datos de prueba del Paso 1: hay de todo y las cuentas cierran', async () =
     assert.equal(rubros.length, 25);
     assert.deepEqual(['lanzamiento', 'disc'].map((s) => rubros.filter((f) => f.estado === s).length), [1, 1]);
     assert.ok(e.me.length > 1 && modelo.nodos.some((n) => n.soloMe));
-    assert.deepEqual(calc.kpi.sinDatos, [], 'el rubro renombrado conserva su carga');
+    assert.deepEqual(calc.kpi.sinDatos, [], 'los rubros que cambiaron de clave conservan su carga');
+    assert.deepEqual(rubros.filter((f) => [0.08, -0.04].includes(f.carga.valor)).map((f) => f.clave), ['GAMA|GAMA UNO|PRODUCTO NARANJA 14', 'DELTA|DELTA DOS|PRODUCTO AZUL 19']);
     assert.equal(calc.kpi.sinMargen.length, 1);
     assert.deepEqual([...OV.clavesLanzar(modelo, e.anterior)], rubros.filter((f) => f.estado === 'lanzamiento').map((f) => f.clave));
     for (const d of e.datos) assert.equal(d.est_2026, d.real_2026_ytd + d.pm_2026_resto, d.clave);

@@ -444,38 +444,49 @@
     return out;
   }
 
-  /** Fusión en el servidor: parte de las filas que YA están en la hoja (previas), reemplaza solo las claves
-   *  tocadas por `cambios` con la fila que manda el cliente (o las borra si el cliente ya no las tiene) y deja
-   *  intacto todo lo demás (lo que guardaron otros usuarios). Avisa si la hoja ya no coincide con el
-   *  "anterior" del primer cambio de cada campo (alguien guardó en el medio): gana el último, pero se informa. */
+  /** Fusión en el servidor: parte de las filas que YA están guardadas (previas) y toma de la fila que manda el cliente
+   *  solo los campos nombrados en `cambios`; el resto de la fila, y las demás filas, quedan como están. Sin fila del
+   *  cliente, sus campos están vacíos. Una fila que queda sin nada se borra.
+   *  `modo` y `valor` van juntos: si se tocó uno se toman los dos (0,05 con un modo kg ajeno serían 0,05 kilos).
+   *  `base` y `mnManual` son independientes; `nuevo` (un alta) toma la fila entera.
+   *  Conflicto = lo guardado no es lo que veía quien guarda: gana el último, pero se informa. Lo que veía es el
+   *  "anterior" del primer cambio del campo; si de modo y valor tocó uno solo, el otro es el de su propia fila,
+   *  que justamente por no haberlo tocado sigue como cuando abrió la página. */
+  const FILA_CARGA = { base: 'base', modo: 'modo', valor: 'valor', mnManual: 'mn_manual' };
+  const PAREJA = { modo: 'valor', valor: 'modo' };
   function fusionarCarga(previas, cambios, cliente) {
     const mapa = new Map();
     (previas || []).forEach(p => mapa.set(claveCarga(str(p.nivel), str(p.clave)), Object.assign({}, p)));
     const delCliente = new Map();
     (cliente || []).forEach(c => delCliente.set(claveCarga(str(c.nivel), str(c.clave)), c));
-    const tocadas = [], conflictos = [], vistos = new Set();
-    const norm = v => (v === null || v === undefined || v === '' ? null : v);
+    const tocadas = [], conflictos = [], camposDe = new Map();
+    const norm = v => (vacio(v) ? null : v);
+    const leer = (fila, campo) => norm(!fila ? null : campo === 'valor' || campo === 'mnManual' ? parseNum(fila[FILA_CARGA[campo]]) : str(fila[FILA_CARGA[campo]]));
+    const comparar = (k, nivel, clave, campo, esperado) => {
+      const prev = mapa.get(k), enHoja = leer(prev, campo);
+      if (enHoja !== esperado) conflictos.push({ nivel, clave, campo, enHoja, esperado, usuario: prev ? str(prev.usuario) : '' });
+    };
     (cambios || []).forEach(c => {
       const k = claveCarga(str(c.nivel), str(c.clave));
-      if (tocadas.indexOf(k) < 0) tocadas.push(k);
-      const campo = str(c.campo);
-      if (campo === 'nuevo') return;
-      const kc = k + '\u0001' + campo;
-      if (vistos.has(kc)) return;
-      vistos.add(kc);
-      const prev = mapa.get(k);
-      const campoHoja = campo === 'mnManual' ? 'mn_manual' : campo;
-      const enHoja = prev ? (campo === 'valor' || campo === 'mnManual' ? parseNum(prev[campoHoja]) : str(prev[campoHoja])) : null;
-      if (norm(enHoja) !== norm(c.anterior)) {
-        conflictos.push({ nivel: str(c.nivel), clave: str(c.clave), campo, enHoja: norm(enHoja), esperado: norm(c.anterior), usuario: prev ? str(prev.usuario) : '' });
-      }
+      if (!camposDe.has(k)) { camposDe.set(k, new Set()); tocadas.push(k); }
+      const campo = str(c.campo), campos = camposDe.get(k);
+      if (campos.has(campo)) return;
+      campos.add(campo);
+      if (campo !== 'nuevo') comparar(k, str(c.nivel), str(c.clave), campo, norm(c.anterior));
     });
     tocadas.forEach(k => {
-      const fila = delCliente.get(k);
-      if (fila) {
-        mapa.set(k, { nivel: str(fila.nivel), clave: str(fila.clave), base: fila.base || '', modo: fila.modo || '',
-          valor: vacio(fila.valor) ? '' : fila.valor, mn_manual: vacio(fila.mn_manual) ? '' : fila.mn_manual, usuario: '', fecha: '' });
-      } else mapa.delete(k);
+      const fila = delCliente.get(k), prev = mapa.get(k), campos = camposDe.get(k), i = k.indexOf('\u0001');
+      const nivel = k.slice(0, i), clave = k.slice(i + 1), entera = campos.has('nuevo');
+      if (!entera) {
+        const solo = Object.keys(PAREJA).filter(c => campos.has(c));
+        if (solo.length === 1) comparar(k, nivel, clave, PAREJA[solo[0]], leer(fila, PAREJA[solo[0]]));
+      }
+      const queda = { nivel, clave, usuario: '', fecha: '' };
+      Object.keys(FILA_CARGA).forEach(c => {
+        const v = leer(entera || campos.has(c) || campos.has(PAREJA[c]) ? fila : prev, c);
+        queda[FILA_CARGA[c]] = v === null ? '' : v;
+      });
+      if (Object.values(FILA_CARGA).some(c => queda[c] !== '')) mapa.set(k, queda); else mapa.delete(k);
     });
     const filas = [];
     mapa.forEach(f => filas.push(f));

@@ -1,12 +1,13 @@
-// Claves que cambiaron de nombre o de lugar, según la referencia `equivalencias`. Mismas
-// reglas que bases/ovbases/paso1/equivalencias.py: lo más específico manda y se siguen las
-// cadenas. Allá una regla mal cargada frena el armado de las bases; acá se ignora, para que
-// la carga se pueda ver igual.
+// Claves que cambiaron de nombre o de lugar, según la parte `equivalencias` de las bases: las
+// de la referencia más los rubros que se unieron solos por el nombre. Traduce igual que
+// bases/ovbases/paso1/equivalencias.py (lo más específico manda y se siguen las cadenas); los
+// dos corren los casos de bases/tests/paso1/equivalencias_casos.json. Allá una regla mal
+// cargada frena el armado; acá se ignora, para que la carga se pueda ver igual.
 const LARGOS = { rubro: [3], prefijo: [1, 2] };
 
 const partesDe = (texto) => texto.normalize('NFC').split('|').map((p) => p.trim());
 
-// filas: el campo `datos` de cada fila de la referencia. Devuelve clave => clave actual.
+// filas: [{tipo, desde, hasta}]. Devuelve clave => clave actual.
 function traductor(filas) {
   const reglas = new Map(); // clave vieja -> partes de la nueva, o null si tiene dos destinos
   for (const fila of filas) {

@@ -9,7 +9,7 @@ const { traductor } = require('./equivalencias');
 const { leerPedido, controlarClaves, lista, MAXIMO, CAMPOS } = require('./paso1_pedido');
 
 const VISTA = 'PASO1';
-const PARTES = ['datos', 'listas', 'anual', 'me'];
+const PARTES = ['datos', 'listas', 'anual', 'me', 'equivalencias'];
 const ZONA = 'America/Argentina/Buenos_Aires';
 const REPETIDO = 'Ese guardado ya se usó con otros datos, y lo de ahora no se guardó. Recargá la página y probá de nuevo.';
 
@@ -43,7 +43,7 @@ const corteDe = (listas) => listas.mes_abierto || listas.per_cierre || '';
 // --- carga ----------------------------------------------------------------------
 
 // Lo cargado, con las claves de hoy: una clave que ya no está en las bases pasa a la nueva
-// según las equivalencias, si la nueva existe y no tiene carga propia. Nada se reescribe.
+// según las equivalencias con que se armaron, si la nueva existe y no tiene carga propia. Nada se reescribe.
 // `viejas` dice, por clave, qué filas guardadas quedan reemplazadas cuando se la vuelve a
 // guardar: sin eso, al borrar la nueva volvería a aparecer la vieja.
 function cargasDeHoy(filas, modelo, traducir) {
@@ -145,18 +145,17 @@ function crearPaso1({ almacen, reintento }) {
 
   async function leerTodo({ ciclo }, { conFotos = false } = {}) {
     const versiones = await almacen.versiones(ciclo); // siempre antes que las filas
-    const [activas, cargas, filasNuevos, referencia, fotos] = await Promise.all([
+    const [activas, cargas, filasNuevos, fotos] = await Promise.all([
       almacen.leer('bases_versiones', { ciclo, paso: 1, estado: 'activa' }),
       almacen.leer('paso1_cargas', { ciclo }),
       almacen.leer('paso1_nuevos', { ciclo }),
-      almacen.leer('referencias', { ciclo, nombre: 'equivalencias' }),
       conFotos ? almacen.leer('paso1_resultado', { ciclo }) : [],
     ]);
     const [activa] = activas.sort(masNueva);
     if (!activa) throw new ErrorBases('Todavía no hay bases activas del Paso 1. Las prepara y las activa quien administra la aplicación.');
     const bases = await basesDe(ciclo, activa.version);
     const nuevos = filasNuevos.sort((a, b) => porTexto(a.fecha, b.fecha) || porTexto(a.clave, b.clave)).map(nuevoParaPantalla);
-    const traducir = traductor(referencia.map((r) => r.datos));
+    const traducir = traductor(bases.equivalencias);
     const sinCarga = OV.armarModelo({ ...bases, nuevos, carga: [] });
     const listas = listasDe(bases);
     const foto = ultimaFoto(fotos);
@@ -213,17 +212,20 @@ function crearPaso1({ almacen, reintento }) {
     return salida ?? yaGuardado();
   }
 
-  // Suma lo que mandó la pantalla a lo que hay guardado ahora. Solo cambian las claves tocadas.
+  // Suma lo que mandó la pantalla a lo que hay guardado ahora. Solo cambian los campos tocados.
   function fusionar(estado, { cambios, carga, nuevos }) {
     const activos = new Set(estado.nuevos.filter((n) => n.activo === 'si').map((n) => n.clave));
     const altas = nuevos.filter((n) => !activos.has(n.clave));
     const omitidos = nuevos.filter((n) => activos.has(n.clave));
     const deNuevo = (n, mas) => ({ nivel: 'rubro', clave: n.clave, anterior: null, ...mas });
+    const guardado = (clave) => estado.cargas.find((c) => c.nivel === 'rubro' && c.clave === clave)?.valor;
+    const kilos = (clave) => carga.find((c) => c.nivel === 'rubro' && c.clave === clave).valor;
+    const claveOmitida = new Set(omitidos.map((n) => n.clave));
     const todos = [
-      ...cambios,
+      ...cambios.filter((c) => c.campo !== 'nuevo' || !claveOmitida.has(c.clave)),
       ...altas.map((n) => deNuevo(n, { campo: 'nuevo' })),
       // Lo agregó otra persona con sus kilos: si son distintos, es un conflicto.
-      ...omitidos.map((n) => deNuevo(n, { campo: 'valor' })),
+      ...omitidos.map((n) => deNuevo(n, { campo: 'valor', anterior: guardado(n.clave) === kilos(n.clave) ? kilos(n.clave) : null })),
     ];
     const modelo = altas.length ? OV.armarModelo({ ...estado.bases, nuevos: [...estado.nuevos, ...altas], carga: [] }) : estado.modelo;
     controlarClaves({ cambios: todos, carga }, modelo, estado.cargas);
@@ -300,12 +302,13 @@ function crearPaso1({ almacen, reintento }) {
     return { ok: true, filas: Math.max(0, lista(filas, 'filas', MAXIMO.exportar, 'demasiadas filas').length - 1) };
   }
 
-  // El OV oficial de este momento, rubro por rubro: sin mercado externo y sin los productos a
-  // lanzar (los que no estaban en la foto anterior; en la primera foto, ninguno).
-  async function filasDeFoto({ ciclo }, estado) {
+  // El OV oficial de este momento, rubro por rubro: sin mercado externo y, salvo que se pida,
+  // sin los productos a lanzar (los que no estaban en la foto anterior; en la primera, ninguno).
+  async function filasDeFoto({ ciclo }, estado, incluirLanzar) {
     const { version, bases, listas, nuevos, cargas, anterior } = estado;
     const modelo = OV.armarModelo({ ...bases, nuevos, carga: cargas });
-    const excluir = OV.clavesLanzar(modelo, anterior);
+    const lanzar = OV.clavesLanzar(modelo, anterior);
+    const excluir = incluirLanzar ? new Set() : lanzar;
     const corte = corteDe(listas);
     const partes = await almacen.leer('bases_paso1', { ciclo, version, vista: VISTA, parte: 'serie' });
     const pmMeses = new Map();
@@ -325,18 +328,19 @@ function crearPaso1({ almacen, reintento }) {
         pm_meses: pmMeses.get(f.clave) || {}, per_cierre: listas.per_cierre || '', bases: version,
       }),
     }));
-    return { filas, excluidos: [...excluir] };
+    return { filas, excluidos: [...excluir], incluidos: incluirLanzar ? [...lanzar] : [] };
   }
 
   // Guarda la foto que después se publica al Paso 2 y se compara con la carga. No es un método
   // de la página: quién y cuándo puede sacarla lo decide quien la llame. Usa ctx.id, ctx.email
-  // y ctx.ciclo; con el mismo id devuelve la misma foto.
-  async function fotoPaso1(ctx) {
-    const { foto } = await escribir(ctx, 'paso1_foto', null, async (estado) => {
-      const { filas, excluidos } = await filasDeFoto(ctx, estado);
+  // y ctx.ciclo; con el mismo id devuelve la misma foto. Con `incluirLanzar` entran los productos a
+  // lanzar, y desde esa foto dejan de serlo.
+  async function fotoPaso1(ctx, { incluirLanzar = false } = {}) {
+    const { foto } = await escribir(ctx, 'paso1_foto', { incluirLanzar }, async (estado) => {
+      const { filas, excluidos, incluidos } = await filasDeFoto(ctx, estado, incluirLanzar);
       return {
         filas: { paso1_resultado: filas.map((f) => ({ foto: ctx.id, ...f })) },
-        detalle: { excluidos }, respuesta: { foto: ctx.id },
+        detalle: { excluidos, incluidos }, respuesta: { foto: ctx.id },
       };
     }, { conFotos: true });
     const filas = await almacen.leer('paso1_resultado', { ciclo: ctx.ciclo, foto });

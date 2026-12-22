@@ -52,9 +52,8 @@ async function activar(almacen, version, partes = {}, { listas = {}, estado = 'a
     bases_paso1: Object.entries(todas).map(([parte, filas]) => ({ version, vista: 'PASO1', parte, json: JSON.stringify(filas) })),
   }, { BASES: 1 });
 }
-const equivalencias = (almacen, reglas, version = 1) => sembrar(almacen, {
-  referencias: reglas.map(([tipo, desde, hasta], fila) => ({ nombre: 'equivalencias', version, fila, datos: { tipo, desde, hasta } })),
-});
+// Las reglas con las que se armó esa versión de las bases: van en una parte propia.
+const reglas = (...filas) => ({ equivalencias: filas.map(([tipo, desde, hasta]) => ({ tipo, desde, hasta })) });
 
 async function preparar({ bases = true, reintento } = {}) {
   const almacen = crearMemoria();
@@ -252,6 +251,60 @@ test('las versiones se leen antes que las filas, y las bases quedan controladas 
 
 // --- guardar ---------------------------------------------------------------------
 
+// Dos personas con la página abierta desde antes, guardando a la vez: la segunda pierde la
+// carrera, relee y fusiona de nuevo. `antes` es lo que las dos veían.
+async function aLaVez(antes, deAna, deBeto) {
+  const { almacen, paso1 } = await preparar();
+  if (antes.length) await paso1.guardar(ctx('caro'), pedidoDe(await paso1.getEstado(ctx()), antes));
+  const abierto = await paso1.getEstado(ctx());
+  const de = (cambios) => pedidoDe(abierto, cambios.map((c) => ['rubro', A, ...c]));
+  const [, r] = await Promise.all([paso1.guardar(ctx('ana'), de(deAna)), paso1.guardar(ctx('beto'), de(deBeto))]);
+  const [fila] = (await paso1.getEstado(ctx())).carga;
+  const [g] = await almacen.leer('guardados', { ciclo: CICLO, usuario: 'beto@example.com' });
+  return {
+    queda: fila ? [fila.base, fila.modo, fila.valor] : null, conflictos: r.conflictos.map((c) => [c.campo, c.enHoja, c.esperado, c.usuario]),
+    registro: g.resumen.cambios.map((c) => [c.campo, c.anterior, c.nuevo]),
+  };
+}
+
+test('mismo rubro, distinto campo: la base de una y el % de la otra quedan los dos', async () => {
+  assert.deepEqual(await aLaVez([], [['base', 'PM 2026']], [['valor', 0.1]]),
+    { queda: ['PM 2026', '', 0.1], conflictos: [], registro: [['valor', null, 0.1]] });
+  assert.deepEqual(await aLaVez([], [['valor', 0.1]], [['base', 'PM 2026']]),
+    { queda: ['PM 2026', '', 0.1], conflictos: [], registro: [['base', null, 'PM 2026']] });
+});
+
+test('kilos contra %: queda uno de los dos entero, nunca un % leído como kilos', async () => {
+  const kilos = [['modo', 'kg'], ['valor', 1500]];
+  assert.deepEqual(await aLaVez([['rubro', A, 'valor', 0.05]], kilos, [['valor', 0.06]]), {
+    queda: ['', '', 0.06], conflictos: [['valor', 1500, 0.05, 'ana@example.com'], ['modo', 'kg', null, 'ana@example.com']],
+    registro: [['modo', 'kg', null], ['valor', 1500, 0.06]],
+  });
+  assert.deepEqual(await aLaVez([['rubro', A, 'valor', 0.05]], [['valor', 0.06]], kilos), {
+    queda: ['', 'kg', 1500], conflictos: [['valor', 0.06, 0.05, 'ana@example.com']], registro: [['modo', null, 'kg'], ['valor', 0.06, 1500]],
+  });
+});
+
+test('una borra y la otra carga: borrar un campo no se lleva el de la otra', async () => {
+  const antes = [['rubro', A, 'valor', 0.05]];
+  assert.deepEqual(await aLaVez(antes, [['base', 'PM 2026']], [['valor', null]]),
+    { queda: ['PM 2026', '', ''], conflictos: [], registro: [['valor', 0.05, null]] });
+  assert.deepEqual(await aLaVez(antes, [['valor', null]], [['base', 'PM 2026']]),
+    { queda: ['PM 2026', '', ''], conflictos: [], registro: [['base', null, 'PM 2026']] });
+  assert.deepEqual(await aLaVez(antes, [['valor', 0.2]], [['valor', null]]),
+    { queda: null, conflictos: [['valor', 0.2, 0.05, 'ana@example.com']], registro: [['valor', 0.2, null]] });
+});
+
+test('importar un rubro que ya agregó otro no le borra la base que le puso', async () => {
+  const { paso1 } = await preparar();
+  const alta = altaDe(await paso1.getEstado(ctx()), { kg: 100 });
+  await paso1.agregarRubro(ctx('beto'), alta);
+  await paso1.guardar(ctx('beto'), pedidoDe(await paso1.getEstado(ctx()), [['rubro', alta.nuevo.clave, 'mnManual', 8]]));
+  const r = await paso1.importar(ctx('ana'), { cambios: alta.cambios, nuevos: [alta.nuevo], carga: alta.carga });
+  assert.deepEqual(r, { ok: true, conflictos: [], nuevosOmitidos: 1 });
+  assert.equal((await paso1.getEstado(ctx())).carga[0].mn_manual, 8);
+});
+
 test('borrar una carga deja una fila borrada y no toca las demás', async () => {
   const { almacen, paso1 } = await preparar();
   await paso1.guardar(ctx(), pedidoDe(await paso1.getEstado(ctx()), [['rubro', A, 'valor', 0.1], ['linea', 'L2', 'valor', 0.3]]));
@@ -272,7 +325,9 @@ test('el registro de cambios dice lo que de verdad cambió, aunque el navegador 
   const [g] = await almacen.leer('guardados', { ciclo: CICLO, usuario: 'ana@example.com' });
   assert.equal(g.accion, 'paso1_guardar');
   assert.equal(g.clave, 'PASO1');
-  assert.deepEqual(g.resumen.cambios.map((c) => [c.campo, c.anterior, c.nuevo]), [['base', null, 'PM 2026'], ['modo', null, 'kg'], ['valor', null, 1500], ['mnManual', null, 7]]);
+  assert.deepEqual(g.resumen.cambios.map((c) => [c.campo, c.anterior, c.nuevo]), [['modo', null, 'kg'], ['valor', null, 1500]],
+    'la base y el margen de la fila no figuran como tocados: no se guardan');
+  assert.equal((await paso1.getEstado(ctx())).carga[0].base, '');
 });
 
 test('guardar sin cambios no escribe nada', async () => {
@@ -422,13 +477,29 @@ const RENOMBRADAS = [
   rubro('L3|T1|A', 1, { est_2026: 1000 }), rubro('L3|T1|B', 2, { est_2026: 500 }), rubro('L1|S2|C', 3, { est_2026: 30 }), rubro('L2|S3|DD', 4, { est_2026: 200 }),
 ];
 
+// La misma versión 1, armada con esas reglas.
+async function conReglas(almacen, ...filas) {
+  await sembrar(almacen, { bases_paso1: [{ version: 1, vista: 'PASO1', parte: 'equivalencias', json: JSON.stringify(reglas(...filas).equivalencias) }] });
+}
+
+test('equivalencias: la referencia sola no muda nada hasta que haya bases armadas con ella', async () => {
+  const { almacen, paso1 } = await preparar();
+  await sembrar(almacen, {
+    paso1_cargas: [{ nivel: 'rubro', clave: 'L0|S0|VIEJO', valor: 0.7 }],
+    referencias: [{ nombre: 'equivalencias', version: 1, fila: 1, datos: { tipo: 'rubro', desde: 'L0|S0|VIEJO', hasta: A } }],
+  }, { PASO1: 1 });
+  assert.deepEqual(cargado(await paso1.getEstado(ctx())), { 'rubro:L0|S0|VIEJO': 0.7 });
+});
+
 test('equivalencias: la carga vieja se lee con la clave nueva en rubro, sublínea y línea', async () => {
   const { almacen, paso1 } = await preparar();
   await paso1.guardar(ctx('ana'), pedidoDe(await paso1.getEstado(ctx()), [
     ['rubro', A, 'valor', 0.1], ['sublinea', 'L1|S1', 'valor', 0.2], ['rubro', D, 'valor', 0.3], ['linea', 'L2', 'valor', 0.4]]));
   // rubro (cadena D → D2 → DD), sublínea y línea
-  await equivalencias(almacen, [['prefijo', 'L1|S1', 'L3|T1'], ['rubro', D, 'L2|S3|D2'], ['rubro', 'L2|S3|D2', 'L2|S3|DD'], ['prefijo', 'L2', 'L4']]);
-  await activar(almacen, 2, { datos: [...RENOMBRADAS.slice(0, 3), rubro('L4|S3|Z', 5, { est_2026: 1 }), RENOMBRADAS[3]] });
+  await activar(almacen, 2, {
+    datos: [...RENOMBRADAS.slice(0, 3), rubro('L4|S3|Z', 5, { est_2026: 1 }), RENOMBRADAS[3]],
+    ...reglas(['prefijo', 'L1|S1', 'L3|T1'], ['rubro', D, 'L2|S3|D2'], ['rubro', 'L2|S3|D2', 'L2|S3|DD'], ['prefijo', 'L2', 'L4']),
+  });
   await sembrar(almacen, { bases_versiones: [{ paso: 1, version: 1, estado: 'lista' }] });
   const estado = await paso1.getEstado(ctx());
   // L2 todavía existe por DD: su carga no se muda. DD → prefijo L2 → L4|S3|DD, que no existe.
@@ -439,8 +510,9 @@ test('equivalencias: la carga vieja se lee con la clave nueva en rubro, sublíne
 test('equivalencias: lo más específico manda, y se siguen las cadenas', async () => {
   const { almacen, paso1 } = await preparar();
   await paso1.guardar(ctx('ana'), pedidoDe(await paso1.getEstado(ctx()), [['rubro', A, 'valor', 0.1], ['rubro', B, 'valor', 0.2], ['linea', 'L1', 'valor', 0.3]]));
-  await equivalencias(almacen, [['prefijo', 'L1', 'L5'], ['prefijo', 'L5', 'L6'], ['rubro', A, 'L7|S7|A7']]);
-  await activar(almacen, 2, { datos: [rubro('L6|S1|B', 1, {}), rubro('L7|S7|A7', 2, {})] });
+  await activar(almacen, 2, {
+    datos: [rubro('L6|S1|B', 1, {}), rubro('L7|S7|A7', 2, {})], ...reglas(['prefijo', 'L1', 'L5'], ['prefijo', 'L5', 'L6'], ['rubro', A, 'L7|S7|A7']),
+  });
   await sembrar(almacen, { bases_versiones: [{ paso: 1, version: 1, estado: 'lista' }] });
   assert.deepEqual(cargado(await paso1.getEstado(ctx())), { 'rubro:L7|S7|A7': 0.1, 'rubro:L6|S1|B': 0.2, 'linea:L6': 0.3 });
 });
@@ -448,14 +520,14 @@ test('equivalencias: lo más específico manda, y se siguen las cadenas', async 
 test('equivalencias: si la clave nueva ya tiene carga propia, no se pisa', async () => {
   const { almacen, paso1 } = await preparar();
   await sembrar(almacen, { paso1_cargas: [{ nivel: 'rubro', clave: 'L0|S0|VIEJO', valor: 0.7 }, { nivel: 'rubro', clave: A, valor: 0.1 }] }, { PASO1: 1 });
-  await equivalencias(almacen, [['rubro', 'L0|S0|VIEJO', A]]);
+  await conReglas(almacen, ['rubro', 'L0|S0|VIEJO', A]);
   assert.deepEqual(cargado(await paso1.getEstado(ctx())), { [`rubro:${A}`]: 0.1, 'rubro:L0|S0|VIEJO': 0.7 });
 });
 
 test('equivalencias: al cambiar o borrar una carga traducida, la vieja no vuelve', async () => {
   const { almacen, paso1 } = await preparar();
   await sembrar(almacen, { paso1_cargas: [{ nivel: 'rubro', clave: 'L0|S0|VIEJO', valor: 0.7 }] }, { PASO1: 1 });
-  await equivalencias(almacen, [['rubro', 'L0|S0|VIEJO', A]]);
+  await conReglas(almacen, ['rubro', 'L0|S0|VIEJO', A]);
   let estado = await paso1.getEstado(ctx());
   const r = await paso1.guardar(ctx('ana'), pedidoDe(estado, [['rubro', A, 'valor', 0.2]]));
   assert.deepEqual(r.conflictos, []);
@@ -470,7 +542,7 @@ test('equivalencias: al cambiar o borrar una carga traducida, la vieja no vuelve
 test('equivalencias mal cargadas o en círculo: la carga queda como está', async () => {
   const { almacen, paso1 } = await preparar();
   await sembrar(almacen, { paso1_cargas: [{ nivel: 'rubro', clave: 'L0|S0|VIEJO', valor: 0.7 }] }, { PASO1: 1 });
-  await equivalencias(almacen, [['rubro', 'L0|S0|VIEJO', 'L0|S0|OTRO'], ['rubro', 'L0|S0|OTRO', 'L0|S0|VIEJO'], ['rubro', 'L0', A], ['otro', 'x', 'y'], [null, 3, {}]]);
+  await conReglas(almacen, ['rubro', 'L0|S0|VIEJO', 'L0|S0|OTRO'], ['rubro', 'L0|S0|OTRO', 'L0|S0|VIEJO'], ['rubro', 'L0', A], ['otro', 'x', 'y'], [null, 3, {}]);
   assert.deepEqual(cargado(await paso1.getEstado(ctx())), { 'rubro:L0|S0|VIEJO': 0.7 });
 });
 
@@ -495,6 +567,25 @@ test('fotoPaso1: el OV oficial sale de las bases, la carga y los rubros nuevos, 
   const oficial = filas.filter((f) => f[0] === 'rubro').map((f) => [f[cab.indexOf('clave')], f[cab.indexOf('kg_2027')]]);
   assert.deepEqual(Object.fromEntries(oficial), Object.fromEntries(segunda.filas.map((f) => [f.clave, f.kg])));
   assert.equal((await almacen.leer('paso1_resultado', { ciclo: CICLO })).length, 10);
+});
+
+test('fotoPaso1 con incluirLanzar: los productos a lanzar entran y dejan de serlo', async () => {
+  const { almacen, paso1 } = await preparar();
+  await paso1.fotoPaso1(ctx());
+  await paso1.agregarRubro(ctx(), altaDe(await paso1.getEstado(ctx()), { kg: 77 }));
+  const clave = 'NUEVO|L1|S1|NUEVO';
+  const kg = (f) => f.filas.find((x) => x.clave === clave)?.kg;
+  assert.equal(kg(await paso1.fotoPaso1(ctx())), undefined);
+  assert.equal(kg(await paso1.fotoPaso1(ctx(), { incluirLanzar: false })), undefined);
+  const yo = ctx('caro');
+  const foto = await paso1.fotoPaso1(yo, { incluirLanzar: true });
+  assert.equal(kg(foto), 77);
+  const [g] = await almacen.leer('guardados', { ciclo: CICLO, usuario: 'caro@example.com' });
+  assert.deepEqual([g.resumen.excluidos, g.resumen.incluidos], [[], [clave]]);
+  await rechaza(paso1.fotoPaso1(yo), /ya se usó/); // no es la misma foto
+  const e = await paso1.getEstado(ctx());
+  assert.deepEqual([...OV.clavesLanzar(OV.armarModelo(e), e.anterior)], []);
+  assert.equal(kg(await paso1.fotoPaso1(ctx())), 77, 'desde ahí entra siempre');
 });
 
 test('anterior: la última foto, con el PM de los meses que cerraron desde entonces', async () => {
@@ -537,8 +628,7 @@ test('anterior con el mes abierto adentro: ese mes no se cuenta dos veces', asyn
 test('anterior: un rubro que cambió de nombre no pasa a ser un producto a lanzar', async () => {
   const { almacen, paso1 } = await preparar();
   await paso1.fotoPaso1(ctx());
-  await equivalencias(almacen, [['rubro', D, 'L2|S4|DD']]);
-  await activar(almacen, 2, { datos: DATOS.map((d) => (d.clave === D ? rubro('L2|S4|DD', 4, { est_2026: 200 }) : d)) });
+  await activar(almacen, 2, { datos: DATOS.map((d) => (d.clave === D ? rubro('L2|S4|DD', 4, { est_2026: 200 }) : d)), ...reglas(['rubro', D, 'L2|S4|DD']) });
   await sembrar(almacen, { bases_versiones: [{ paso: 1, version: 1, estado: 'lista' }] });
   const e = await paso1.getEstado(ctx());
   assert.deepEqual([...OV.clavesLanzar(OV.armarModelo(e), e.anterior)], []);
