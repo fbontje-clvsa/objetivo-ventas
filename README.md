@@ -16,6 +16,9 @@ y guardar todo en BigQuery.
 
 La configuración va en variables de entorno; están explicadas en `.env.example`.
 
+Las tablas de referencia que carga el administrador, con sus columnas, están
+explicadas en `bases/ovbases/referencias.py`.
+
 ## Probar en esta computadora
 
 ```sh
@@ -30,7 +33,7 @@ muestra las personas disponibles.
 
 ```sh
 cd app && npm test
-cd bases && python -m pytest -q
+cd bases && pip install -r requirements-pruebas.txt && python -m pytest -q
 ```
 
 ## Reglas de seguridad del repo

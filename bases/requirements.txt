@@ -1,0 +1,5 @@
+# db-dtypes lo necesita to_dataframe() para fechas y NUMERIC.
+db-dtypes==1.7.*
+google-cloud-bigquery==3.42.*
+numpy==1.26.*
+pandas==3.0.*

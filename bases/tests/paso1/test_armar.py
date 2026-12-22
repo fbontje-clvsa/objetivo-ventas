@@ -150,6 +150,16 @@ def test_pm_de_excel_sin_pareja_se_avisa():
 def test_pm_de_excel_de_un_rubro_que_solo_esta_en_el_diccionario_crea_la_fila():
     t = armar_paso1(ext(), {"dic_rubros": DIC, "pm_excel": pm(("MI", 2, "X", "202801", 50))}, C28)
     assert datos(t).loc[k(DOS), "estado"] == "lanzamiento" and avisos(t, "pm_excel_sin_rubro").empty
+    t = armar_paso1(ext(), {"dic_rubros": DIC, "pm_excel": pm(("MI", 2, "X", "202801", 0))}, C28)
+    assert k(DOS) not in datos(t).index                                   # sin kilos no hace falta
+
+
+def test_pm_de_excel_con_un_id_de_dos_rubros_va_al_del_nombre():
+    e = ext([("202705", UNO, "10", 10, 0), ("202705", DOS, "10", 10, 0)])
+    refs = {"dic_rubros": dicc((*UNO, 1, "", 1), (*DOS, 1, "", 2)), "pm_excel": pm(("MI", 1, "RUBRO DOS", "202711", 5))}
+    t = armar_paso1(e, refs, C28)
+    assert datos(t).pm_2026.to_dict() == {k(UNO): 0, k(DOS): 5}
+    assert avisos(t, "pm_excel_id_repetido").clave.tolist() == [k(DOS)]
 
 
 @pytest.mark.parametrize("fila", [

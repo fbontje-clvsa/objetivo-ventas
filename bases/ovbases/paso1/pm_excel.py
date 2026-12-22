@@ -61,13 +61,14 @@ def reemplazar_pm(metas: pd.DataFrame, excel: pd.DataFrame, rubros: pd.DataFrame
 
     pares = {(n, None if pd.isna(i) else int(i)) for n, i in zip(excel["nombre"], excel["id_rubro"])}
     destino = {p: asignar(*p) for p in sorted(pares, key=str)}
+    con_fila = {k for claves in por_nombre.values() for k in claves}
     nuevas, sin_rubro = [], {}
     for nombre, id_rubro, periodo, kg in excel.itertuples(index=False, name=None):
         id_rubro = None if pd.isna(id_rubro) else int(id_rubro)
         k = destino[(nombre, id_rubro)]
-        if k:
+        if k and (kg or k in con_fila):
             nuevas.append((*k, periodo, kg))
-        else:
+        elif not k:
             sin_rubro[(nombre, id_rubro)] = sin_rubro.get((nombre, id_rubro), 0.0) + kg
     for (nombre, id_rubro), kg in sorted(sin_rubro.items(), key=str):
         if kg:
